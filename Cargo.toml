@@ -12,6 +12,7 @@ clap = { version = "4.6.10", features = ["derive"] }
 deepseek-sdk = "0.7.1"
 harness = { path = "harness" }
 memory = { path = "memory" }
+reqwest = { version = "0.13.5", features = ["json"] }
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
