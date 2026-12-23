@@ -1,5 +1,5 @@
 [workspace]
-members = ["harness", "storage", "cli"]
+members = ["harness", "memory", "cli"]
 resolver = "3"
 
 [workspace.package]
