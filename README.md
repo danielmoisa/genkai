@@ -1,6 +1,11 @@
 ## Genkai
 
-Genkai is a coding agent harness with a CLI and desktop app for OpenAI-compatible models. It runs a ReAct-style loop, executes shell commands through the `bash_command` tool, and persists full session history in SQLite.
+Genkai is a performant coding harness that swarms multiple Ai agents. It comes with a CLI and desktop app for OpenAI-compatible models.
+It runs a ReAct-style coding loop, executes shell commands through the `bash_command` tool, and persists sessions in SQLite.
+
+
+### Quick start
+
 
 ### Quick start
 
