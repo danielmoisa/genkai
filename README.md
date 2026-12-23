@@ -1,11 +1,9 @@
-## Qwen Harness 
+## Agent Harness
 
-This is a local(ollama) harness for Qwen Coder.
+This is a local coding agent harness for OpenAI-compatible models, including local Ollama models.
 It runs a ReAct-style coding loop, executes shell commands through the `bash_command` tool, and persists sessions in SQLite.
 
 ### Quick start
-
-Use the default DeepSeek API:
 
 ```bash
 cargo run -p cli -- chat "Inspect this repository and summarize its crates"
@@ -15,16 +13,16 @@ Use local Ollama:
 
 ```bash
 OLLAMA_HOST=localhost:11434 cargo run -p cli -- chat \
-  --model deepseek-coder-6.7b-base \
+  --model qwen2.5-coder:7b \
   "List the source files"
 ```
 
-Or pass the endpoint explicitly:
+Or pass any OpenAI-compatible endpoint explicitly:
 
 ```bash
 cargo run -p cli -- chat \
   --base-url http://localhost:11434/v1 \
-  --model deepseek-coder-6.7b-base \
+  --model <model> \
   "Explain the agent loop"
 ```
 
@@ -32,24 +30,24 @@ Omit the prompt to start an interactive chat. Type `exit` or press Ctrl-D to qui
 
 ### Config and projects
 
-The CLI auto-discovers `deepseek-agent.json` or `config.json` in the current directory. Use `--config <path>` to select a file explicitly. Copy `deepseek-agent.example.json` to get started.
+The CLI auto-discovers `harness.json` or `config.json` in the current directory. Use `--config <path>` to select a file explicitly. Copy `harness.example.json` to get started.
 
 A project selects the working folder and adds folder context to the system prompt:
 
 ```bash
-cargo run -p cli -- --config deepseek-agent.json --project demo chat \
+cargo run -p cli -- --config harness.json --project demo chat \
   "Find and fix the failing tests"
 ```
 
 Provider resolution order:
 
-- API key: `--api-key`, config, `DEEPSEEK_API_KEY`. Local base URLs get an `ollama` placeholder key.
-- Base URL: `--base-url`, config, `DEEPSEEK_BASE_URL`, `OLLAMA_HOST` (normalized to `/v1`), then the DeepSeek default.
+- API key: `--api-key`, config, `HARNESS_API_KEY`. Local base URLs get an `ollama` placeholder key.
+- Base URL: `--base-url`, config, `HARNESS_BASE_URL`, `OLLAMA_HOST` (normalized to `/v1`), then the local default.
 - Model: `--model`, first configured model, then the provider default.
 
 ### Persistent sessions
 
-Sessions and full message history, including tool calls and outputs, are stored in `.deepseek-agent/sessions.db` by default. Override it with `--db <path>` or `DEEPSEEK_AGENT_DB`.
+Sessions and full message history, including tool calls and outputs, are stored in `.harness/sessions.db` by default. Override it with `--db <path>` or `HARNESS_DB`.
 
 ```bash
 # Start a new session and print its ID
