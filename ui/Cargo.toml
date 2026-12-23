@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [[bin]]
-name = "agent-harness-ui"
+name = "genkai-ui"
 path = "src/main.rs"
 
 [dependencies]
@@ -12,7 +12,7 @@ clap.workspace = true
 cli.workspace = true
 gpui = "0.3.0"
 gpui_platform = { version = "0.3.0", features = ["wayland", "x11"] }
-harness.workspace = true
+genkai.workspace = true
 memory.workspace = true
 tokio.workspace = true
 uuid.workspace = true

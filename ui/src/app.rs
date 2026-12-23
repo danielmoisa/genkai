@@ -4,11 +4,11 @@ use cli::{
     config::{ResolvedConfig, open_store, resolve_db_path},
     messages::{render_message, role, title_from_prompt},
 };
+use genkai::{Agent, domain::project::ProjectConfig};
 use gpui::{
     Context, CursorStyle, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, Render,
     ScrollHandle, Task, Window, div, prelude::*, px, rgb,
 };
-use harness::{Agent, domain::project::ProjectConfig};
 use memory::{SessionStore, chat::ChatMessage, session::Session};
 use uuid::Uuid;
 
@@ -378,7 +378,7 @@ impl AppView {
                             .text_xs()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(rgb(MUTED))
-                            .child("Agent Harness"),
+                            .child("Genkai"),
                     ),
             )
             .child(
@@ -421,7 +421,7 @@ impl AppView {
                         div()
                             .text_lg()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child("Harness"),
+                            .child("Genkai"),
                     )
                     .child(
                         div()

@@ -873,7 +873,7 @@ name = "cli"
 version = "0.1.0"
 dependencies = [
  "clap",
- "harness",
+ "genkai",
  "memory",
  "serde_json",
  "tokio",
@@ -1750,6 +1750,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "genkai"
+version = "0.1.0"
+dependencies = [
+ "dotenvy",
+ "memory",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "gethostname"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2348,20 +2362,6 @@ dependencies = [
  "bytemuck",
  "read-fonts 0.41.0",
  "smallvec",
-]
-
-[[package]]
-name = "harness"
-version = "0.1.0"
-dependencies = [
- "dotenvy",
- "memory",
- "reqwest",
- "serde",
- "serde_json",
- "tokio",
- "tracing",
- "uuid",
 ]
 
 [[package]]
@@ -5864,9 +5864,9 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "cli",
+ "genkai",
  "gpui",
  "gpui_platform",
- "harness",
  "memory",
  "tokio",
  "uuid",

@@ -332,7 +332,7 @@ mod tests {
 
     #[tokio::test]
     async fn bash_tool_executes_in_working_dir() {
-        let dir = std::env::temp_dir().join(format!("harness-test-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("genkai-test-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&dir).unwrap();
         let agent = test_agent(dir.clone());
         let call = ToolCall::new(

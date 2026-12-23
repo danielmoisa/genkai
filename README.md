@@ -1,7 +1,6 @@
-## Agent Harness
+## Genkai
 
-This a multi agent coding harness with cli and desktop app for OpenAI-compatible models.
-It runs a ReAct-style coding loop, executes shell commands through the `bash_command` tool, and persists sessions in SQLite.
+Genkai is a coding agent harness with a CLI and desktop app for OpenAI-compatible models. It runs a ReAct-style loop, executes shell commands through the `bash_command` tool, and persists full session history in SQLite.
 
 ### Quick start
 
@@ -30,24 +29,24 @@ Omit the prompt to start an interactive chat. Type `exit` or press Ctrl-D to qui
 
 ### Config and projects
 
-The CLI auto-discovers `harness.json` or `config.json` in the current directory. Use `--config <path>` to select a file explicitly. Copy `harness.example.json` to get started.
+The CLI auto-discovers `genkai.json` or `config.json` in the current directory. Use `--config <path>` to select a file explicitly. Copy `genkai.example.json` to get started.
 
 A project selects the working folder and adds folder context to the system prompt:
 
 ```bash
-cargo run -p cli -- --config harness.json --project demo chat \
+cargo run -p cli -- --config genkai.json --project demo chat \
   "Find and fix the failing tests"
 ```
 
 Provider resolution order:
 
-- API key: `--api-key`, config, `HARNESS_API_KEY`. Local base URLs get an `ollama` placeholder key.
-- Base URL: `--base-url`, config, `HARNESS_BASE_URL`, `OLLAMA_HOST` (normalized to `/v1`), then the local default.
+- API key: `--api-key`, config, `GENKAI_API_KEY`. Local base URLs get an `ollama` placeholder key.
+- Base URL: `--base-url`, config, `GENKAI_BASE_URL`, `OLLAMA_HOST` (normalized to `/v1`), then the local default.
 - Model: `--model`, first configured model, then the provider default.
 
 ### Persistent sessions
 
-Sessions and full message history, including tool calls and outputs, are stored in `.harness/sessions.db` by default. Override it with `--db <path>` or `HARNESS_DB`.
+Sessions and full message history, including tool calls and outputs, are stored in `.genkai/sessions.db` by default. Override it with `--db <path>` or `GENKAI_DB`.
 
 ```bash
 # Start a new session and print its ID
@@ -68,14 +67,14 @@ cargo run -p cli -- sessions delete <uuid>
 Start the GPUI client with the same config, project, model, and database flags as the CLI:
 
 ```bash
-cargo run -p ui -- --config harness.json
+cargo run -p ui -- --config genkai.json
 ```
 
 The UI keeps a session sidebar on the left and a chat pane on the right. Use **New** to start a session, pick a session to resume it, edit the title field and click **Rename** to rename it, or click **Delete** to remove it. Type a prompt and press Enter to send it (Shift+Enter inserts a newline) or click **Send**.
 
 ### Workspace
 
-- `harness`: agent loop, provider config, project/folder context, tool execution.
+- `genkai`: agent loop, provider config, project/folder context, tool execution.
 - `memory`: SQLite `SessionStore` for sessions and ordered chat messages.
 - `cli`: argument parsing, config resolution, interactive and one-shot chat, session management.
 - `ui`: GPUI desktop client for chatting and managing persisted sessions.

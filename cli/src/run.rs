@@ -1,7 +1,7 @@
 use std::io::Write;
 
 use clap::Parser;
-use harness::Agent;
+use genkai::Agent;
 use tokio::io::{AsyncBufReadExt, BufReader};
 
 use crate::{

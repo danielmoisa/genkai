@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use harness::domain::{
+use genkai::domain::{
     config::Config,
     llm::{DEFAULT_BASE_URL, LlmProvider},
     project::ProjectConfig,
@@ -12,7 +12,7 @@ use memory::SessionStore;
 
 use crate::args::GlobalArgs;
 
-const AUTO_CONFIG_FILES: [&str; 2] = ["harness.json", "config.json"];
+const AUTO_CONFIG_FILES: [&str; 2] = ["genkai.json", "config.json"];
 const LOCAL_API_KEY_PLACEHOLDER: &str = "ollama";
 
 pub type CliResult<T> = Result<T, Box<dyn std::error::Error>>;
@@ -62,7 +62,7 @@ pub fn resolve_config(config: &Config, global: &GlobalArgs) -> CliResult<Resolve
     let base_url = first_non_empty([
         global.base_url.clone(),
         provider.and_then(|provider| provider.base_url.clone()),
-        env::var("HARNESS_BASE_URL").ok(),
+        env::var("GENKAI_BASE_URL").ok(),
         env::var("OLLAMA_HOST")
             .ok()
             .map(|host| ollama_base_url(&host)),
@@ -72,14 +72,14 @@ pub fn resolve_config(config: &Config, global: &GlobalArgs) -> CliResult<Resolve
     let api_key = first_non_empty([
         global.api_key.clone(),
         provider.map(|provider| provider.api_key.clone()),
-        env::var("HARNESS_API_KEY").ok(),
+        env::var("GENKAI_API_KEY").ok(),
     ])
     .or_else(|| is_local_url(&base_url).then(|| LOCAL_API_KEY_PLACEHOLDER.to_string()))
     .unwrap_or_default();
 
     if api_key.trim().is_empty() {
         return Err(
-            "API key not set. Use --api-key, config, or HARNESS_API_KEY. \
+            "API key not set. Use --api-key, config, or GENKAI_API_KEY. \
                     For local Ollama, set --base-url http://localhost:11434/v1."
                 .into(),
         );
@@ -110,8 +110,8 @@ pub fn resolve_db_path(global: &GlobalArgs) -> PathBuf {
     global
         .db
         .clone()
-        .or_else(|| env::var_os("HARNESS_DB").map(PathBuf::from))
-        .unwrap_or_else(|| PathBuf::from(".harness/sessions.db"))
+        .or_else(|| env::var_os("GENKAI_DB").map(PathBuf::from))
+        .unwrap_or_else(|| PathBuf::from(".genkai/sessions.db"))
 }
 
 pub fn open_store(global: &GlobalArgs) -> CliResult<SessionStore> {
@@ -185,7 +185,7 @@ fn ollama_base_url(host: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use harness::domain::{config::LlmProviderConfig, project::Folder};
+    use genkai::domain::{config::LlmProviderConfig, project::Folder};
 
     fn global() -> GlobalArgs {
         GlobalArgs {
@@ -261,7 +261,7 @@ mod tests {
 
     #[test]
     fn loads_json_config() {
-        let path = env::temp_dir().join(format!("harness-config-{}.json", uuid::Uuid::new_v4()));
+        let path = env::temp_dir().join(format!("genkai-config-{}.json", uuid::Uuid::new_v4()));
         fs::write(
             &path,
             r#"{"llm_provider":[{"name":"OpenAiCompatible","api_key":"k","models":["m"]}]}"#,

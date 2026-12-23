@@ -5,9 +5,9 @@ use uuid::Uuid;
 
 #[derive(Debug, Parser)]
 #[command(
-    name = "agent-harness",
+    name = "genkai",
     version,
-    about = "Local coding agent harness with persistent sessions"
+    about = "Genkai coding agent with persistent sessions"
 )]
 pub struct Args {
     #[command(flatten)]
@@ -18,13 +18,13 @@ pub struct Args {
 
 #[derive(Debug, Clone, ClapArgs)]
 pub struct GlobalArgs {
-    /// Path to the JSON config file. Auto-discovers harness.json or config.json.
+    /// Path to the JSON config file. Auto-discovers genkai.json or config.json.
     #[arg(long, global = true, value_name = "PATH")]
     pub config: Option<PathBuf>,
-    /// API key. Falls back to config or HARNESS_API_KEY.
+    /// API key. Falls back to config or GENKAI_API_KEY.
     #[arg(long, global = true, value_name = "KEY")]
     pub api_key: Option<String>,
-    /// API base URL. Falls back to config, HARNESS_BASE_URL, or OLLAMA_HOST.
+    /// API base URL. Falls back to config, GENKAI_BASE_URL, or OLLAMA_HOST.
     #[arg(long, global = true, value_name = "URL")]
     pub base_url: Option<String>,
     /// Model name. Falls back to the configured model or provider default.

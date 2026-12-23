@@ -4,12 +4,12 @@ version.workspace = true
 edition.workspace = true
 
 [[bin]]
-name = "agent-harness"
+name = "genkai"
 path = "src/main.rs"
 
 [dependencies]
 clap.workspace = true
-harness.workspace = true
+genkai.workspace = true
 memory.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

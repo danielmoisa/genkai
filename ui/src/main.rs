@@ -13,9 +13,9 @@ use crate::app::AppView;
 
 #[derive(Debug, Parser)]
 #[command(
-    name = "agent-harness-ui",
+    name = "genkai-ui",
     version,
-    about = "Simple GPUI for the local coding agent harness"
+    about = "Simple GPUI for the Genkai coding agent"
 )]
 struct UiArgs {
     #[command(flatten)]
@@ -33,7 +33,7 @@ fn main() {
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions {
-                    title: Some("Agent Harness".into()),
+                    title: Some("Genkai".into()),
                     ..Default::default()
                 }),
                 window_decorations: Some(WindowDecorations::Client),
