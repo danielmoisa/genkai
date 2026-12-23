@@ -4,28 +4,38 @@ use std::{
 };
 
 use deepseek_sdk::{
-    DeepSeekClient, DeepSeekRequest, DEFAULT_BASE_URL,
+    DEFAULT_BASE_URL, DeepSeekClient, DeepSeekRequest,
     chat::{
         request::{ChatMessage, ChatRequestBuilder, Thinking, Tool, UserContent},
         response::ToolCall,
     },
 };
+use memory::SessionStore;
 use serde::Deserialize;
 use tokio::process::Command;
+use uuid::Uuid;
 
-use crate::{domain::config::LlmProviderConfig, error::Error};
+use crate::{
+    domain::{config::LlmProviderConfig, project::ProjectConfig},
+    error::Error,
+};
 
 pub const BASH_TOOL_NAME: &str = "bash_command";
 const DEFAULT_MAX_ITERATIONS: u32 = 20;
 const DEFAULT_COMMAND_TIMEOUT_SECS: u64 = 60;
 const MAX_TOOL_OUTPUT_CHARS: usize = 20_000;
-const DEFAULT_SYSTEM_PROMPT: &str = "You are a coding agent working inside a local \
+pub const DEFAULT_SYSTEM_PROMPT: &str = "You are a coding agent working inside a local \
 workspace. Use the bash_command tool to inspect files, write code, build, and test. \
 Keep commands focused and return a concise final answer when the task is done.";
 
 #[derive(Debug, Deserialize)]
 struct BashArguments {
     command: String,
+}
+
+struct SessionBinding {
+    store: SessionStore,
+    session_id: Uuid,
 }
 
 pub struct Agent {
@@ -35,6 +45,7 @@ pub struct Agent {
     messages: Vec<ChatMessage>,
     max_iterations: u32,
     command_timeout: Duration,
+    session: Option<SessionBinding>,
 }
 
 impl Agent {
@@ -54,6 +65,7 @@ impl Agent {
             }],
             max_iterations: DEFAULT_MAX_ITERATIONS,
             command_timeout: Duration::from_secs(DEFAULT_COMMAND_TIMEOUT_SECS),
+            session: None,
         }
     }
 
@@ -82,6 +94,27 @@ impl Agent {
         self
     }
 
+    pub fn with_project(self, project: &ProjectConfig) -> Self {
+        let prompt = format!("{DEFAULT_SYSTEM_PROMPT}\n\n{}", project.prompt_context());
+        self.with_system_prompt(prompt)
+    }
+
+    pub fn with_session(mut self, store: SessionStore, session_id: Uuid) -> Result<Self, Error> {
+        if store.get_session(session_id)?.is_none() {
+            return Err(memory::Error::SessionNotFound(session_id).into());
+        }
+        let stored = store.load_messages(session_id)?;
+        if !stored.is_empty() {
+            self.messages = stored;
+        }
+        self.session = Some(SessionBinding { store, session_id });
+        Ok(self)
+    }
+
+    pub fn session_id(&self) -> Option<Uuid> {
+        self.session.as_ref().map(|session| session.session_id)
+    }
+
     pub fn with_max_iterations(mut self, max_iterations: u32) -> Self {
         self.max_iterations = max_iterations.max(1);
         self
@@ -101,10 +134,10 @@ impl Agent {
     }
 
     pub async fn run(&mut self, user_message: impl Into<String>) -> Result<String, Error> {
-        self.messages.push(ChatMessage::User {
+        self.push_message(ChatMessage::User {
             content: UserContent::text(user_message),
             name: None,
-        });
+        })?;
 
         for _ in 0..self.max_iterations {
             let request = ChatRequestBuilder::default()
@@ -126,7 +159,7 @@ impl Agent {
             let content = message.content.clone();
             let tool_calls = message.tool_calls.unwrap_or_default();
 
-            self.messages.push(ChatMessage::Assistant {
+            self.push_message(ChatMessage::Assistant {
                 content: content.clone(),
                 name: None,
                 tool_calls: if tool_calls.is_empty() {
@@ -137,7 +170,7 @@ impl Agent {
                 prefix: None,
                 reasoning_content: message.reasoning_content,
                 server_tool_calls: None,
-            });
+            })?;
 
             if tool_calls.is_empty() {
                 return Ok(content.unwrap_or_default());
@@ -145,14 +178,24 @@ impl Agent {
 
             for call in tool_calls {
                 let output = self.execute_tool_call(&call).await?;
-                self.messages.push(ChatMessage::Tool {
+                self.push_message(ChatMessage::Tool {
                     tool_call_id: call.id,
                     content: UserContent::text(output),
-                });
+                })?;
             }
         }
 
         Err(Error::MaxIterations(self.max_iterations))
+    }
+
+    fn push_message(&mut self, message: ChatMessage) -> Result<(), Error> {
+        self.messages.push(message);
+        if let Some(session) = self.session.as_mut() {
+            session
+                .store
+                .replace_messages(session.session_id, &self.messages)?;
+        }
+        Ok(())
     }
 
     async fn execute_tool_call(&self, call: &ToolCall) -> Result<String, Error> {
@@ -187,9 +230,7 @@ impl Agent {
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
         let exit_code = output.status.code().unwrap_or(-1);
-        let combined = format!(
-            "exit_code: {exit_code}\nstdout:\n{stdout}\nstderr:\n{stderr}"
-        );
+        let combined = format!("exit_code: {exit_code}\nstdout:\n{stdout}\nstderr:\n{stderr}");
         Ok(truncate_output(combined, MAX_TOOL_OUTPUT_CHARS))
     }
 }
@@ -295,5 +336,56 @@ mod tests {
     fn run_starts_with_system_message() {
         let agent = test_agent(PathBuf::from("."));
         assert_eq!(agent.messages().len(), 1);
+    }
+
+    #[test]
+    fn with_project_adds_folder_context_to_system_prompt() {
+        let project = ProjectConfig {
+            name: "demo".to_string(),
+            folders: vec![crate::domain::project::Folder {
+                path: PathBuf::from("/tmp/demo"),
+                context: Some("Demo project".to_string()),
+            }],
+        };
+        let agent = test_agent(PathBuf::from(".")).with_project(&project);
+        let ChatMessage::System { content, .. } = &agent.messages()[0] else {
+            panic!("first message should be the system prompt");
+        };
+        assert!(content.contains("Project: demo"));
+        assert!(content.contains("/tmp/demo"));
+        assert!(content.contains("Demo project"));
+    }
+
+    #[test]
+    fn with_session_loads_history_and_persists_new_messages() {
+        let mut store = SessionStore::open_in_memory().unwrap();
+        let session = store.create_session(Some("Persisted")).unwrap();
+        let system = ChatMessage::System {
+            content: "system".to_string(),
+            name: None,
+        };
+        let prior_user = ChatMessage::User {
+            content: UserContent::text("hello"),
+            name: None,
+        };
+        store.append_message(session.id, &system).unwrap();
+        store.append_message(session.id, &prior_user).unwrap();
+
+        let mut agent = test_agent(PathBuf::from("."))
+            .with_session(store, session.id)
+            .unwrap();
+        assert_eq!(agent.messages(), &[system, prior_user.clone()]);
+        assert_eq!(agent.session_id(), Some(session.id));
+
+        let new_user = ChatMessage::User {
+            content: UserContent::text("next"),
+            name: None,
+        };
+        agent.push_message(new_user.clone()).unwrap();
+
+        let session = agent.session.as_ref().unwrap();
+        let messages = session.store.load_messages(session.session_id).unwrap();
+        assert_eq!(messages.len(), 3);
+        assert_eq!(messages[2], new_user);
     }
 }

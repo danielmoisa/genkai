@@ -115,9 +115,10 @@ impl SessionStore {
     }
 
     pub fn delete_session(&mut self, id: Uuid) -> Result<bool, Error> {
-        let deleted = self
-            .conn
-            .execute("DELETE FROM sessions WHERE id = ?1", params![id.to_string()])?;
+        let deleted = self.conn.execute(
+            "DELETE FROM sessions WHERE id = ?1",
+            params![id.to_string()],
+        )?;
         Ok(deleted > 0)
     }
 
@@ -140,12 +141,7 @@ impl SessionStore {
         tx.execute(
             "INSERT INTO messages (session_id, position, message_json, created_at)
              VALUES (?1, ?2, ?3, ?4)",
-            params![
-                session_id.to_string(),
-                position,
-                message_json,
-                now_unix()
-            ],
+            params![session_id.to_string(), position, message_json, now_unix()],
         )?;
         tx.execute(
             "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",
@@ -365,10 +361,7 @@ mod tests {
         store.append_message(session.id, &user("old")).unwrap();
 
         store
-            .replace_messages(
-                session.id,
-                &[user("new one"), user("new two")],
-            )
+            .replace_messages(session.id, &[user("new one"), user("new two")])
             .unwrap();
 
         let messages = store.load_messages(session.id).unwrap();
