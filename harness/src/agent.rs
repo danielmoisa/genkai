@@ -3,21 +3,15 @@ use std::{
     time::Duration,
 };
 
-use deepseek_sdk::{
-    DEFAULT_BASE_URL,
-    chat::{
-        request::{ChatMessage, Thinking, Tool, UserContent},
-        response::ToolCall,
-    },
-};
 use memory::SessionStore;
+use memory::chat::{ChatMessage, Thinking, Tool, ToolCall, UserContent};
 use serde::Deserialize;
 use tokio::process::Command;
 use uuid::Uuid;
 
 use crate::{
     client::ChatClient,
-    domain::{config::LlmProviderConfig, project::ProjectConfig},
+    domain::{config::LlmProviderConfig, llm::DEFAULT_BASE_URL, project::ProjectConfig},
     error::Error,
 };
 
@@ -79,7 +73,7 @@ impl Agent {
         let base_url = config
             .base_url
             .clone()
-            .unwrap_or_else(|| DEFAULT_BASE_URL.clone());
+            .unwrap_or_else(|| DEFAULT_BASE_URL.to_string());
         Self::new(config.api_key.clone(), base_url, model, working_dir)
     }
 
@@ -326,7 +320,7 @@ mod tests {
     #[test]
     fn from_config_uses_default_base_url() {
         let config = LlmProviderConfig {
-            name: LlmProvider::Deepseek,
+            name: LlmProvider::OpenAiCompatible,
             api_key: "key".to_string(),
             base_url: None,
             models: vec!["model".to_string()],

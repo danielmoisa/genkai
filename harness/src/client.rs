@@ -1,7 +1,4 @@
-use deepseek_sdk::chat::{
-    request::{ChatMessage, Thinking, Tool},
-    response::ToolCall,
-};
+use memory::chat::{ChatMessage, Thinking, Tool, ToolCall};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -164,7 +161,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_ollama_response_without_deepseek_cache_usage_fields() {
+    fn parses_ollama_response_without_cache_usage_fields() {
         let body = r#"{
             "id": "chatcmpl-1",
             "object": "chat.completion",

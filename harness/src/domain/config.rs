@@ -33,10 +33,10 @@ mod tests {
     fn config() -> Config {
         Config {
             llm_provider: vec![LlmProviderConfig {
-                name: LlmProvider::Deepseek,
+                name: LlmProvider::OpenAiCompatible,
                 api_key: "test-key".to_string(),
                 base_url: None,
-                models: vec!["deepseek-chat".to_string()],
+                models: vec!["qwen2.5-coder:7b".to_string()],
             }],
             projects: Vec::new(),
         }
@@ -46,16 +46,16 @@ mod tests {
     fn looks_up_provider_config() {
         let config = config();
         let provider = config
-            .llm_provider_config(LlmProvider::Deepseek)
+            .llm_provider_config(LlmProvider::OpenAiCompatible)
             .expect("provider config should exist");
         assert_eq!(provider.api_key, "test-key");
-        assert_eq!(provider.models, vec!["deepseek-chat"]);
+        assert_eq!(provider.models, vec!["qwen2.5-coder:7b"]);
     }
 
     #[test]
     fn deserializes_minimal_config() {
         let config: Config = serde_json::from_str(
-            r#"{"llm_provider":[{"name":"Deepseek","api_key":"k","models":["m"]}]}"#,
+            r#"{"llm_provider":[{"name":"OpenAiCompatible","api_key":"k","models":["m"]}]}"#,
         )
         .unwrap();
         assert_eq!(config.projects.len(), 0);

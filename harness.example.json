@@ -1,0 +1,21 @@
+{
+  "llm_provider": [
+    {
+      "name": "OpenAiCompatible",
+      "api_key": "",
+      "base_url": "http://localhost:11434/v1",
+      "models": ["qwen2.5-coder:7b"]
+    }
+  ],
+  "projects": [
+    {
+      "name": "demo",
+      "folders": [
+        {
+          "path": ".",
+          "context": "Main application source code"
+        }
+      ]
+    }
+  ]
+}

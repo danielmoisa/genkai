@@ -3,13 +3,16 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use deepseek_sdk::DEFAULT_BASE_URL;
-use harness::domain::{config::Config, llm::LlmProvider, project::ProjectConfig};
+use harness::domain::{
+    config::Config,
+    llm::{DEFAULT_BASE_URL, LlmProvider},
+    project::ProjectConfig,
+};
 use memory::SessionStore;
 
 use crate::args::GlobalArgs;
 
-const AUTO_CONFIG_FILES: [&str; 2] = ["deepseek-agent.json", "config.json"];
+const AUTO_CONFIG_FILES: [&str; 2] = ["harness.json", "config.json"];
 const LOCAL_API_KEY_PLACEHOLDER: &str = "ollama";
 
 pub type CliResult<T> = Result<T, Box<dyn std::error::Error>>;
@@ -49,7 +52,7 @@ pub fn load_config(path: Option<&Path>) -> CliResult<Config> {
 }
 
 pub fn resolve_config(config: &Config, global: &GlobalArgs) -> CliResult<ResolvedConfig> {
-    let provider = config.llm_provider_config(LlmProvider::Deepseek);
+    let provider = config.llm_provider_config(LlmProvider::OpenAiCompatible);
     let project = select_project(config, global.project.as_deref())?;
     let working_dir = match project.as_ref().and_then(|project| project.folders.first()) {
         Some(folder) => folder.path.clone(),
@@ -59,24 +62,24 @@ pub fn resolve_config(config: &Config, global: &GlobalArgs) -> CliResult<Resolve
     let base_url = first_non_empty([
         global.base_url.clone(),
         provider.and_then(|provider| provider.base_url.clone()),
-        env::var("DEEPSEEK_BASE_URL").ok(),
+        env::var("HARNESS_BASE_URL").ok(),
         env::var("OLLAMA_HOST")
             .ok()
             .map(|host| ollama_base_url(&host)),
     ])
-    .unwrap_or_else(|| DEFAULT_BASE_URL.clone());
+    .unwrap_or_else(|| DEFAULT_BASE_URL.to_string());
 
     let api_key = first_non_empty([
         global.api_key.clone(),
         provider.map(|provider| provider.api_key.clone()),
-        env::var("DEEPSEEK_API_KEY").ok(),
+        env::var("HARNESS_API_KEY").ok(),
     ])
     .or_else(|| is_local_url(&base_url).then(|| LOCAL_API_KEY_PLACEHOLDER.to_string()))
     .unwrap_or_default();
 
     if api_key.trim().is_empty() {
         return Err(
-            "API key not set. Use --api-key, config, or DEEPSEEK_API_KEY. \
+            "API key not set. Use --api-key, config, or HARNESS_API_KEY. \
                     For local Ollama, set --base-url http://localhost:11434/v1."
                 .into(),
         );
@@ -92,7 +95,7 @@ pub fn resolve_config(config: &Config, global: &GlobalArgs) -> CliResult<Resolve
                     .cloned()
             })
         })
-        .unwrap_or_else(|| LlmProvider::Deepseek.default_model().to_string());
+        .unwrap_or_else(|| LlmProvider::OpenAiCompatible.default_model().to_string());
 
     Ok(ResolvedConfig {
         api_key,
@@ -107,8 +110,8 @@ pub fn open_store(global: &GlobalArgs) -> CliResult<SessionStore> {
     let path = global
         .db
         .clone()
-        .or_else(|| env::var_os("DEEPSEEK_AGENT_DB").map(PathBuf::from))
-        .unwrap_or_else(|| PathBuf::from(".deepseek-agent/sessions.db"));
+        .or_else(|| env::var_os("HARNESS_DB").map(PathBuf::from))
+        .unwrap_or_else(|| PathBuf::from(".harness/sessions.db"));
     if let Some(parent) = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -207,17 +210,17 @@ mod tests {
     fn detects_local_urls() {
         assert!(is_local_url("http://localhost:11434/v1"));
         assert!(is_local_url("http://127.0.0.1:11434/v1"));
-        assert!(!is_local_url("https://api.deepseek.com"));
+        assert!(!is_local_url("https://api.example.com/v1"));
     }
 
     #[test]
     fn resolves_project_and_provider_defaults() {
         let config = Config {
             llm_provider: vec![LlmProviderConfig {
-                name: LlmProvider::Deepseek,
+                name: LlmProvider::OpenAiCompatible,
                 api_key: "test-key".to_string(),
                 base_url: Some("http://localhost:11434/v1".to_string()),
-                models: vec!["deepseek-coder-6.7b-base".to_string()],
+                models: vec!["qwen2.5-coder:7b".to_string()],
             }],
             projects: vec![ProjectConfig {
                 name: "demo".to_string(),
@@ -233,7 +236,7 @@ mod tests {
         let resolved = resolve_config(&config, &args).unwrap();
         assert_eq!(resolved.api_key, "test-key");
         assert_eq!(resolved.base_url, "http://localhost:11434/v1");
-        assert_eq!(resolved.model, "deepseek-coder-6.7b-base");
+        assert_eq!(resolved.model, "qwen2.5-coder:7b");
         assert_eq!(resolved.working_dir, PathBuf::from("/tmp/demo"));
         assert_eq!(resolved.project.unwrap().name, "demo");
     }
@@ -246,18 +249,18 @@ mod tests {
 
         let resolved = resolve_config(&config, &args).unwrap();
         assert_eq!(resolved.api_key, LOCAL_API_KEY_PLACEHOLDER);
-        assert_eq!(resolved.model, LlmProvider::Deepseek.default_model());
+        assert_eq!(
+            resolved.model,
+            LlmProvider::OpenAiCompatible.default_model()
+        );
     }
 
     #[test]
     fn loads_json_config() {
-        let path = env::temp_dir().join(format!(
-            "deepseek-agent-config-{}.json",
-            uuid::Uuid::new_v4()
-        ));
+        let path = env::temp_dir().join(format!("harness-config-{}.json", uuid::Uuid::new_v4()));
         fs::write(
             &path,
-            r#"{"llm_provider":[{"name":"Deepseek","api_key":"k","models":["m"]}]}"#,
+            r#"{"llm_provider":[{"name":"OpenAiCompatible","api_key":"k","models":["m"]}]}"#,
         )
         .unwrap();
 

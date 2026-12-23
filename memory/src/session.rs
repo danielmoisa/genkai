@@ -3,7 +3,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use deepseek_sdk::chat::request::ChatMessage;
+use crate::chat::ChatMessage;
 use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
@@ -250,10 +250,7 @@ fn now_unix() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use deepseek_sdk::chat::{
-        request::{ChatMessage, UserContent},
-        response::ToolCall,
-    };
+    use crate::chat::{ChatMessage, ToolCall, UserContent};
 
     fn store() -> SessionStore {
         SessionStore::open_in_memory().unwrap()

@@ -1,4 +1,4 @@
-use deepseek_sdk::chat::request::{ChatMessage, UserContent};
+use memory::chat::{ChatMessage, UserContent};
 
 pub fn render_content(content: &UserContent) -> String {
     match content {
@@ -14,7 +14,6 @@ pub fn role(message: &ChatMessage) -> &'static str {
         ChatMessage::Assistant { .. } => "assistant",
         ChatMessage::Tool { .. } => "tool",
         ChatMessage::LatestReminder { .. } => "reminder",
-        _ => "message",
     }
 }
 
@@ -50,7 +49,6 @@ pub fn render_message(message: &ChatMessage) -> String {
             content,
         } => format!("tool[{tool_call_id}]: {}", render_content(content)),
         ChatMessage::LatestReminder { content } => format!("reminder: {content}"),
-        _ => format!("{}: {message:?}", role(message)),
     }
 }
 

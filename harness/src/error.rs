@@ -1,9 +1,7 @@
-use deepseek_sdk::error::DeepSeekError;
 use std::{fmt, path::PathBuf};
 
 #[derive(Debug)]
 pub enum Error {
-    Sdk(Box<DeepSeekError>),
     Http(Box<reqwest::Error>),
     Api {
         status: u16,
@@ -32,7 +30,6 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::Sdk(source) => write!(f, "DeepSeek SDK error: {source}"),
             Error::Http(source) => write!(f, "HTTP request error: {source}"),
             Error::Api { status, body } => {
                 write!(f, "model API error (HTTP {status}): {body}")
@@ -63,18 +60,11 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Error::Sdk(source) => Some(source),
             Error::Http(source) => Some(source),
             Error::Memory(source) => Some(source),
             Error::Io { source, .. } => Some(source),
             _ => None,
         }
-    }
-}
-
-impl From<DeepSeekError> for Error {
-    fn from(value: DeepSeekError) -> Self {
-        Error::Sdk(Box::new(value))
     }
 }
 
