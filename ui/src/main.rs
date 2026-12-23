@@ -1,0 +1,49 @@
+mod app;
+mod input;
+
+use clap::Parser;
+use cli::args::GlobalArgs;
+use gpui::{App, Bounds, WindowBounds, WindowOptions, prelude::*, px, size};
+use gpui_platform::application;
+
+use crate::app::AppView;
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "agent-harness-ui",
+    version,
+    about = "Simple GPUI for the local coding agent harness"
+)]
+struct UiArgs {
+    #[command(flatten)]
+    global: GlobalArgs,
+}
+
+fn main() {
+    let args = UiArgs::parse();
+    let global = args.global;
+
+    application().run(move |cx: &mut App| {
+        let bounds = Bounds::centered(None, size(px(1100.0), px(760.0)), cx);
+        let global = global.clone();
+        let opened = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                ..Default::default()
+            },
+            move |window, cx| {
+                let view = cx.new(|cx| {
+                    AppView::new(global, cx).unwrap_or_else(|err| {
+                        eprintln!("error: {err}");
+                        std::process::exit(1);
+                    })
+                });
+                let focus = view.read(cx).prompt_focus.clone();
+                window.focus(&focus, cx);
+                view
+            },
+        );
+        opened.detach_and_log_err(cx);
+        cx.activate(true);
+    });
+}

@@ -106,12 +106,16 @@ pub fn resolve_config(config: &Config, global: &GlobalArgs) -> CliResult<Resolve
     })
 }
 
-pub fn open_store(global: &GlobalArgs) -> CliResult<SessionStore> {
-    let path = global
+pub fn resolve_db_path(global: &GlobalArgs) -> PathBuf {
+    global
         .db
         .clone()
         .or_else(|| env::var_os("HARNESS_DB").map(PathBuf::from))
-        .unwrap_or_else(|| PathBuf::from(".harness/sessions.db"));
+        .unwrap_or_else(|| PathBuf::from(".harness/sessions.db"))
+}
+
+pub fn open_store(global: &GlobalArgs) -> CliResult<SessionStore> {
+    let path = resolve_db_path(global);
     if let Some(parent) = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
