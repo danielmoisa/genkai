@@ -14,17 +14,21 @@ use uuid::Uuid;
 
 use crate::input::{backspace, insert_char, is_paste_shortcut, should_submit, visible_messages};
 
-const WINDOW_BG: u32 = 0x14161a;
-const SIDEBAR_BG: u32 = 0x0f1115;
-const PANEL_BG: u32 = 0x1a1d24;
-const INPUT_BG: u32 = 0x10131a;
-const BORDER: u32 = 0x2a2f3a;
-const TEXT: u32 = 0xe6e8ee;
-const MUTED: u32 = 0x8b93a7;
-const ACCENT: u32 = 0x6ea8fe;
-const SELECTED_BG: u32 = 0x252b38;
-const ERROR: u32 = 0xf87171;
+const WINDOW_BG: &str = "#14161a";
+const SIDEBAR_BG: &str = "#0f1115";
+const PANEL_BG: &str = "#1a1d24";
+const INPUT_BG: &str = "#10131a";
+const BORDER: &str = "#2a2f3a";
+const TEXT: &str = "#e6e8ee";
+const MUTED: &str = "#8b93a7";
+const ACCENT: &str = "#6ea8fe";
+const SELECTED_BG: &str = "#252b38";
+const ERROR: &str = "#f87171";
 const WINDOW_RADIUS: f32 = 8.0;
+
+fn color(hex: &str) -> gpui::Rgba {
+    rgb(u32::from_str_radix(hex.trim_start_matches('#'), 16).expect("invalid hex color"))
+}
 
 pub struct AppView {
     resolved: ResolvedConfig,
@@ -338,7 +342,7 @@ impl AppView {
     }
 
     fn render_titlebar(&self) -> impl IntoElement {
-        let control = |id: &'static str, glyph: &'static str, hover_bg: u32, danger: bool| {
+        let control = |id: &'static str, glyph: &'static str, hover_bg: &str, danger: bool| {
             div()
                 .id(id)
                 .flex()
@@ -347,8 +351,8 @@ impl AppView {
                 .w(px(44.))
                 .h_full()
                 .cursor_pointer()
-                .text_color(rgb(if danger { TEXT } else { MUTED }))
-                .hover(move |style| style.bg(rgb(hover_bg)).text_color(rgb(TEXT)))
+                .text_color(color(if danger { TEXT } else { MUTED }))
+                .hover(move |style| style.bg(color(hover_bg)).text_color(color(TEXT)))
                 .child(glyph)
         };
 
@@ -357,9 +361,9 @@ impl AppView {
             .items_center()
             .h(px(36.))
             .flex_none()
-            .bg(rgb(SIDEBAR_BG))
+            .bg(color(SIDEBAR_BG))
             .border_b_1()
-            .border_color(rgb(BORDER))
+            .border_color(color(BORDER))
             .rounded_tl(px(WINDOW_RADIUS))
             .rounded_tr(px(WINDOW_RADIUS))
             .child(
@@ -377,20 +381,20 @@ impl AppView {
                         div()
                             .text_xs()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(rgb(MUTED))
+                            .text_color(color(MUTED))
                             .child("Genkai"),
                     ),
             )
             .child(
-                control("window-minimize", "–", 0x252b38, false)
+                control("window-minimize", "–", "#252b38", false)
                     .on_click(|_, window, _| window.minimize_window()),
             )
             .child(
-                control("window-maximize", "□", 0x252b38, false)
+                control("window-maximize", "□", "#252b38", false)
                     .on_click(|_, window, _| window.zoom_window()),
             )
             .child(
-                control("window-close", "✕", 0x3a2226, true).on_click(|_, window, cx| {
+                control("window-close", "✕", "#3a2226", true).on_click(|_, window, cx| {
                     window.remove_window();
                     cx.quit();
                 }),
@@ -406,9 +410,9 @@ impl AppView {
             .flex_col()
             .w(gpui::px(270.))
             .h_full()
-            .bg(rgb(SIDEBAR_BG))
+            .bg(color(SIDEBAR_BG))
             .border_r_1()
-            .border_color(rgb(BORDER))
+            .border_color(color(BORDER))
             .rounded_bl(px(WINDOW_RADIUS))
             .p_3()
             .gap_3()
@@ -429,17 +433,17 @@ impl AppView {
                             .px_3()
                             .py_1()
                             .rounded_md()
-                            .bg(rgb(0x253247))
-                            .text_color(rgb(ACCENT))
+                            .bg(color("#253247"))
+                            .text_color(color(ACCENT))
                             .cursor_pointer()
-                            .hover(|style| style.bg(rgb(0x2f4160)))
+                            .hover(|style| style.bg(color("#2f4160")))
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.new_session(window, cx)),
                             )
                             .child("New"),
                     ),
             )
-            .child(div().text_xs().text_color(rgb(MUTED)).child(format!(
+            .child(div().text_xs().text_color(color(MUTED)).child(format!(
                 "{} · {}",
                 self.resolved.model, self.resolved.base_url
             )))
@@ -455,7 +459,7 @@ impl AppView {
                         this.child(
                             div()
                                 .text_sm()
-                                .text_color(rgb(MUTED))
+                                .text_color(color(MUTED))
                                 .child("No sessions yet"),
                         )
                     })
@@ -478,16 +482,16 @@ impl AppView {
                             .py_2()
                             .rounded_md()
                             .cursor_pointer()
-                            .bg(rgb(if is_selected { SELECTED_BG } else { SIDEBAR_BG }))
-                            .hover(|style| style.bg(rgb(0x1b202a)))
+                            .bg(color(if is_selected { SELECTED_BG } else { SIDEBAR_BG }))
+                            .hover(|style| style.bg(color("#1b202a")))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.select_session(id, window, cx);
                             }))
-                            .child(div().text_sm().text_color(rgb(TEXT)).child(title))
+                            .child(div().text_sm().text_color(color(TEXT)).child(title))
                             .child(
                                 div()
                                     .text_xs()
-                                    .text_color(rgb(MUTED))
+                                    .text_color(color(MUTED))
                                     .child(short_id.to_string()),
                             )
                     })),
@@ -495,7 +499,7 @@ impl AppView {
             .child(
                 div()
                     .text_xs()
-                    .text_color(rgb(MUTED))
+                    .text_color(color(MUTED))
                     .child(self.db_path.display().to_string()),
             )
     }
@@ -514,8 +518,8 @@ impl AppView {
             .px_4()
             .py_3()
             .border_b_1()
-            .border_color(rgb(BORDER))
-            .bg(rgb(PANEL_BG))
+            .border_color(color(BORDER))
+            .bg(color(PANEL_BG))
             .child(
                 div()
                     .flex_1()
@@ -531,7 +535,7 @@ impl AppView {
                     .child(
                         div()
                             .text_xs()
-                            .text_color(rgb(MUTED))
+                            .text_color(color(MUTED))
                             .child(match selected {
                                 Some(id) => format!("session {id}"),
                                 None => "prompt starts a new session".to_string(),
@@ -546,17 +550,17 @@ impl AppView {
                         .px_3()
                         .py_2()
                         .rounded_md()
-                        .bg(rgb(INPUT_BG))
+                        .bg(color(INPUT_BG))
                         .border_1()
-                        .border_color(rgb(BORDER))
+                        .border_color(color(BORDER))
                         .cursor(CursorStyle::IBeam)
                         .track_focus(&self.rename_focus)
                         .on_mouse_down(MouseButton::Left, cx.listener(Self::focus_rename))
                         .on_key_down(cx.listener(Self::on_rename_key))
                         .child(if self.rename.is_empty() {
-                            div().text_color(rgb(MUTED)).child("Rename session...")
+                            div().text_color(color(MUTED)).child("Rename session...")
                         } else {
-                            div().text_color(rgb(TEXT)).child(self.rename.clone())
+                            div().text_color(color(TEXT)).child(self.rename.clone())
                         }),
                 )
                 .child(
@@ -565,10 +569,10 @@ impl AppView {
                         .px_3()
                         .py_2()
                         .rounded_md()
-                        .bg(rgb(0x263245))
-                        .text_color(rgb(TEXT))
+                        .bg(color("#263245"))
+                        .text_color(color(TEXT))
                         .cursor_pointer()
-                        .hover(|style| style.bg(rgb(0x33435e)))
+                        .hover(|style| style.bg(color("#33435e")))
                         .on_click(cx.listener(|this, _, _, cx| this.rename_selected(cx)))
                         .child("Rename"),
                 )
@@ -578,10 +582,10 @@ impl AppView {
                         .px_3()
                         .py_2()
                         .rounded_md()
-                        .bg(rgb(0x3a2226))
-                        .text_color(rgb(ERROR))
+                        .bg(color("#3a2226"))
+                        .text_color(color(ERROR))
                         .cursor_pointer()
-                        .hover(|style| style.bg(rgb(0x512a30)))
+                        .hover(|style| style.bg(color("#512a30")))
                         .on_click(
                             cx.listener(|this, _, window, cx| this.delete_selected(window, cx)),
                         )
@@ -609,7 +613,7 @@ impl AppView {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .text_color(rgb(MUTED))
+                        .text_color(color(MUTED))
                         .child("Start a conversation with the agent"),
                 )
             })
@@ -625,8 +629,8 @@ impl AppView {
             .gap_2()
             .p_4()
             .border_t_1()
-            .border_color(rgb(BORDER))
-            .bg(rgb(PANEL_BG))
+            .border_color(color(BORDER))
+            .bg(color(PANEL_BG))
             .rounded_br(px(WINDOW_RADIUS))
             .when_some(self.status.clone(), |this, status| {
                 this.child(
@@ -634,8 +638,8 @@ impl AppView {
                         .px_3()
                         .py_2()
                         .rounded_md()
-                        .bg(rgb(0x3a2226))
-                        .text_color(rgb(ERROR))
+                        .bg(color("#3a2226"))
+                        .text_color(color(ERROR))
                         .text_sm()
                         .child(status),
                 )
@@ -654,19 +658,19 @@ impl AppView {
                             .overflow_y_scroll()
                             .p_3()
                             .rounded_md()
-                            .bg(rgb(INPUT_BG))
+                            .bg(color(INPUT_BG))
                             .border_1()
-                            .border_color(rgb(if focused { ACCENT } else { BORDER }))
+                            .border_color(color(if focused { ACCENT } else { BORDER }))
                             .cursor(CursorStyle::IBeam)
                             .track_focus(&self.prompt_focus)
                             .on_mouse_down(MouseButton::Left, cx.listener(Self::focus_prompt))
                             .on_key_down(cx.listener(Self::on_prompt_key))
                             .child(if self.prompt.is_empty() {
                                 div()
-                                    .text_color(rgb(MUTED))
+                                    .text_color(color(MUTED))
                                     .child("Send a prompt to the agent...")
                             } else {
-                                div().text_color(rgb(TEXT)).child(format!(
+                                div().text_color(color(TEXT)).child(format!(
                                     "{}{}",
                                     self.prompt,
                                     if focused { "▌" } else { "" }
@@ -679,8 +683,8 @@ impl AppView {
                             .px_4()
                             .py_2()
                             .rounded_md()
-                            .bg(rgb(if self.busy { 0x2a303a } else { 0x2f5ea8 }))
-                            .text_color(rgb(if self.busy { MUTED } else { TEXT }))
+                            .bg(color(if self.busy { "#2a303a" } else { "#2f5ea8" }))
+                            .text_color(color(if self.busy { MUTED } else { TEXT }))
                             .cursor_pointer()
                             .on_click(cx.listener(|this, _, window, cx| this.send(window, cx)))
                             .child(if self.busy { "Running..." } else { "Send" }),
@@ -689,7 +693,7 @@ impl AppView {
             .child(
                 div()
                     .text_xs()
-                    .text_color(rgb(MUTED))
+                    .text_color(color(MUTED))
                     .child("Enter to send · Shift+Enter for newline · Ctrl/Cmd+V paste"),
             )
     }
@@ -705,8 +709,8 @@ impl Render for AppView {
             .flex_col()
             .overflow_hidden()
             .rounded(px(WINDOW_RADIUS))
-            .bg(rgb(WINDOW_BG))
-            .text_color(rgb(TEXT))
+            .bg(color(WINDOW_BG))
+            .text_color(color(TEXT))
             .text_sm()
             .child(self.render_titlebar())
             .child(
@@ -735,9 +739,9 @@ fn render_message_bubble(message: &ChatMessage) -> impl IntoElement {
     let text = render_message(message);
     let role_name = role(message);
     let label_color = match message {
-        ChatMessage::User { .. } => 0x93c5fd,
-        ChatMessage::Assistant { .. } => 0x86efac,
-        ChatMessage::Tool { .. } => 0xfbbf24,
+        ChatMessage::User { .. } => "#93c5fd",
+        ChatMessage::Assistant { .. } => "#86efac",
+        ChatMessage::Tool { .. } => "#fbbf24",
         _ => MUTED,
     };
 
@@ -747,20 +751,20 @@ fn render_message_bubble(message: &ChatMessage) -> impl IntoElement {
         .gap_1()
         .p_3()
         .rounded_md()
-        .bg(rgb(0x1b1f27))
+        .bg(color("#1b1f27"))
         .border_1()
-        .border_color(rgb(BORDER))
+        .border_color(color(BORDER))
         .child(
             div()
                 .text_xs()
                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(rgb(label_color))
+                .text_color(color(label_color))
                 .child(match role_name {
                     "user" => "you".to_string(),
                     other => other.to_string(),
                 }),
         )
-        .child(div().text_color(rgb(TEXT)).child(text))
+        .child(div().text_color(color(TEXT)).child(text))
 }
 
 #[allow(clippy::too_many_arguments)]
