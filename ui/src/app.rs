@@ -24,6 +24,7 @@ const MUTED: u32 = 0x8b93a7;
 const ACCENT: u32 = 0x6ea8fe;
 const SELECTED_BG: u32 = 0x252b38;
 const ERROR: u32 = 0xf87171;
+const WINDOW_RADIUS: f32 = 8.0;
 
 pub struct AppView {
     resolved: ResolvedConfig,
@@ -359,6 +360,8 @@ impl AppView {
             .bg(rgb(SIDEBAR_BG))
             .border_b_1()
             .border_color(rgb(BORDER))
+            .rounded_tl(px(WINDOW_RADIUS))
+            .rounded_tr(px(WINDOW_RADIUS))
             .child(
                 div()
                     .id("titlebar-drag")
@@ -406,6 +409,7 @@ impl AppView {
             .bg(rgb(SIDEBAR_BG))
             .border_r_1()
             .border_color(rgb(BORDER))
+            .rounded_bl(px(WINDOW_RADIUS))
             .p_3()
             .gap_3()
             .child(
@@ -623,6 +627,7 @@ impl AppView {
             .border_t_1()
             .border_color(rgb(BORDER))
             .bg(rgb(PANEL_BG))
+            .rounded_br(px(WINDOW_RADIUS))
             .when_some(self.status.clone(), |this, status| {
                 this.child(
                     div()
@@ -692,10 +697,14 @@ impl AppView {
 
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        window.set_client_corner_radii(gpui::Corners::all(px(WINDOW_RADIUS)));
+
         div()
             .size_full()
             .flex()
             .flex_col()
+            .overflow_hidden()
+            .rounded(px(WINDOW_RADIUS))
             .bg(rgb(WINDOW_BG))
             .text_color(rgb(TEXT))
             .text_sm()
