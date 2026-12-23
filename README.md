@@ -1,14 +1,13 @@
-## Deepseek Harness Agent
+## Qwen Harness 
 
-This is a local(ollama) harness for [Deepseek Coder](https://huggingface.co/deepseek-ai/deepseek-coder-6.7b-base).
-It runs a ReAct-style coding loop backed by `deepseek-sdk`, executes shell commands through the `bash_command` tool, and persists sessions in SQLite.
+This is a local(ollama) harness for Qwen Coder.
+It runs a ReAct-style coding loop, executes shell commands through the `bash_command` tool, and persists sessions in SQLite.
 
 ### Quick start
 
 Use the default DeepSeek API:
 
 ```bash
-export DEEPSEEK_API_KEY="sk-..."
 cargo run -p cli -- chat "Inspect this repository and summarize its crates"
 ```
 

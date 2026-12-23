@@ -27,6 +27,7 @@ const DEFAULT_COMMAND_TIMEOUT_SECS: u64 = 60;
 const MAX_TOOL_OUTPUT_CHARS: usize = 20_000;
 pub const DEFAULT_SYSTEM_PROMPT: &str = "You are a coding agent working inside a local \
 workspace. Use the bash_command tool to inspect files, write code, build, and test. \
+Always call bash_command through the tool interface, never print tool calls as JSON text. \
 Keep commands focused and return a concise final answer when the task is done.";
 
 #[derive(Debug, Deserialize)]
@@ -152,8 +153,16 @@ impl Agent {
                     Some(Thinking::disabled()),
                 )
                 .await?;
-            let content = message.content;
-            let tool_calls = message.tool_calls;
+            let mut content = message.content;
+            let mut tool_calls = message.tool_calls;
+            if tool_calls.is_empty()
+                && let Some(text) = content.as_deref()
+            {
+                tool_calls = parse_text_tool_calls(text);
+                if !tool_calls.is_empty() {
+                    content = None;
+                }
+            }
 
             self.push_message(ChatMessage::Assistant {
                 content: content.clone(),
@@ -248,6 +257,53 @@ fn bash_tool() -> Tool {
     )
 }
 
+fn parse_text_tool_calls(content: &str) -> Vec<ToolCall> {
+    let Some(value) = parse_json_content(content) else {
+        return Vec::new();
+    };
+    match value {
+        serde_json::Value::Object(_) => parse_text_tool_call(&value).into_iter().collect(),
+        serde_json::Value::Array(items) => items.iter().filter_map(parse_text_tool_call).collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn parse_json_content(content: &str) -> Option<serde_json::Value> {
+    let trimmed = content.trim();
+    let without_prefix = trimmed
+        .strip_prefix("```json")
+        .or_else(|| trimmed.strip_prefix("```"))
+        .unwrap_or(trimmed);
+    let without_fence = without_prefix
+        .trim_end()
+        .strip_suffix("```")
+        .unwrap_or(without_prefix)
+        .trim();
+    serde_json::from_str(without_fence).ok()
+}
+
+fn parse_text_tool_call(value: &serde_json::Value) -> Option<ToolCall> {
+    let map = value.as_object()?;
+    let function = map
+        .get("function")
+        .and_then(serde_json::Value::as_object)
+        .unwrap_or(map);
+    let name = function.get("name")?.as_str()?;
+    if name != BASH_TOOL_NAME {
+        return None;
+    }
+    let arguments = match function.get("arguments") {
+        Some(serde_json::Value::String(value)) => value.clone(),
+        Some(serde_json::Value::Null) | None => "{}".to_string(),
+        Some(value) => value.to_string(),
+    };
+    Some(ToolCall::new(
+        format!("call_{}", Uuid::new_v4()),
+        name.to_string(),
+        arguments,
+    ))
+}
+
 fn truncate_output(output: String, max_chars: usize) -> String {
     if output.chars().count() <= max_chars {
         return output;
@@ -332,6 +388,32 @@ mod tests {
     fn run_starts_with_system_message() {
         let agent = test_agent(PathBuf::from("."));
         assert_eq!(agent.messages().len(), 1);
+    }
+
+    #[test]
+    fn parses_text_tool_call_from_qwen_json_content() {
+        let calls =
+            parse_text_tool_calls(r#"{"name": "bash_command", "arguments": {"command": "ls"}}"#);
+
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].function.name, BASH_TOOL_NAME);
+        assert_eq!(calls[0].function.arguments, r#"{"command":"ls"}"#);
+    }
+
+    #[test]
+    fn parses_fenced_text_tool_call() {
+        let calls = parse_text_tool_calls(
+            "```json\n{\"name\": \"bash_command\", \"arguments\": \"{\\\"command\\\":\\\"pwd\\\"}\"}\n```",
+        );
+
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].function.arguments, r#"{"command":"pwd"}"#);
+    }
+
+    #[test]
+    fn ignores_non_tool_json_content() {
+        assert!(parse_text_tool_calls(r#"{"answer": "ready"}"#).is_empty());
+        assert!(parse_text_tool_calls("ready").is_empty());
     }
 
     #[test]
