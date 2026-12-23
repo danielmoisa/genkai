@@ -4,6 +4,15 @@ use std::{fmt, path::PathBuf};
 #[derive(Debug)]
 pub enum Error {
     Sdk(Box<DeepSeekError>),
+    Http(Box<reqwest::Error>),
+    Api {
+        status: u16,
+        body: String,
+    },
+    Decode {
+        message: String,
+        body: String,
+    },
     Memory(Box<memory::Error>),
     RequestBuild(String),
     InvalidToolArguments(String),
@@ -24,6 +33,13 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::Sdk(source) => write!(f, "DeepSeek SDK error: {source}"),
+            Error::Http(source) => write!(f, "HTTP request error: {source}"),
+            Error::Api { status, body } => {
+                write!(f, "model API error (HTTP {status}): {body}")
+            }
+            Error::Decode { message, body } => {
+                write!(f, "model response decode error: {message}; body: {body}")
+            }
             Error::Memory(source) => write!(f, "session storage error: {source}"),
             Error::RequestBuild(message) => write!(f, "failed to build request: {message}"),
             Error::InvalidToolArguments(message) => {
@@ -48,6 +64,7 @@ impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Error::Sdk(source) => Some(source),
+            Error::Http(source) => Some(source),
             Error::Memory(source) => Some(source),
             Error::Io { source, .. } => Some(source),
             _ => None,

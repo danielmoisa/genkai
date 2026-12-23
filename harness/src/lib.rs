@@ -1,4 +1,5 @@
 pub mod agent;
+mod client;
 pub mod domain;
 pub mod error;
 

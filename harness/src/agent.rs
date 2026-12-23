@@ -4,9 +4,9 @@ use std::{
 };
 
 use deepseek_sdk::{
-    DEFAULT_BASE_URL, DeepSeekClient, DeepSeekRequest,
+    DEFAULT_BASE_URL,
     chat::{
-        request::{ChatMessage, ChatRequestBuilder, Thinking, Tool, UserContent},
+        request::{ChatMessage, Thinking, Tool, UserContent},
         response::ToolCall,
     },
 };
@@ -16,6 +16,7 @@ use tokio::process::Command;
 use uuid::Uuid;
 
 use crate::{
+    client::ChatClient,
     domain::{config::LlmProviderConfig, project::ProjectConfig},
     error::Error,
 };
@@ -39,7 +40,7 @@ struct SessionBinding {
 }
 
 pub struct Agent {
-    client: DeepSeekClient,
+    client: ChatClient,
     model: String,
     working_dir: PathBuf,
     messages: Vec<ChatMessage>,
@@ -56,7 +57,7 @@ impl Agent {
         working_dir: impl Into<PathBuf>,
     ) -> Self {
         Self {
-            client: DeepSeekClient::new(api_key, base_url),
+            client: ChatClient::new(api_key, base_url),
             model: model.into(),
             working_dir: working_dir.into(),
             messages: vec![ChatMessage::System {
@@ -139,25 +140,20 @@ impl Agent {
             name: None,
         })?;
 
-        for _ in 0..self.max_iterations {
-            let request = ChatRequestBuilder::default()
-                .client(self.client.clone())
-                .model(self.model.clone())
-                .messages(self.messages.clone())
-                .tool(bash_tool())
-                .thinking(Thinking::disabled())
-                .build()
-                .map_err(|err| Error::RequestBuild(err.to_string()))?;
+        let tools = vec![bash_tool()];
 
-            let response = request.send().await?;
-            let choice = response
-                .choices
-                .into_iter()
-                .next()
-                .ok_or(Error::EmptyResponse)?;
-            let message = choice.message;
-            let content = message.content.clone();
-            let tool_calls = message.tool_calls.unwrap_or_default();
+        for _ in 0..self.max_iterations {
+            let message = self
+                .client
+                .complete(
+                    &self.model,
+                    &self.messages,
+                    &tools,
+                    Some(Thinking::disabled()),
+                )
+                .await?;
+            let content = message.content;
+            let tool_calls = message.tool_calls;
 
             self.push_message(ChatMessage::Assistant {
                 content: content.clone(),
