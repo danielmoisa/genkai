@@ -14,6 +14,7 @@ use crate::args::GlobalArgs;
 
 const AUTO_CONFIG_FILES: [&str; 2] = ["genkai.json", "config.json"];
 const LOCAL_API_KEY_PLACEHOLDER: &str = "ollama";
+const STORE_DB_PATH: &str = ".genkai/store.db";
 
 pub type CliResult<T> = Result<T, Box<dyn std::error::Error>>;
 
@@ -111,7 +112,7 @@ pub fn resolve_db_path(global: &GlobalArgs) -> PathBuf {
         .db
         .clone()
         .or_else(|| env::var_os("GENKAI_DB").map(PathBuf::from))
-        .unwrap_or_else(|| PathBuf::from(".genkai/sessions.db"))
+        .unwrap_or_else(|| PathBuf::from(STORE_DB_PATH))
 }
 
 pub fn open_store(global: &GlobalArgs) -> CliResult<SessionStore> {
