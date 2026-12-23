@@ -1,6 +1,6 @@
 ## Agent Harness
 
-This is a local coding agent harness for OpenAI-compatible models, including local Ollama models.
+This a multi agent coding harness with cli and desktop app for OpenAI-compatible models.
 It runs a ReAct-style coding loop, executes shell commands through the `bash_command` tool, and persists sessions in SQLite.
 
 ### Quick start

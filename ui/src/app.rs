@@ -6,7 +6,7 @@ use cli::{
 };
 use gpui::{
     Context, CursorStyle, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, Render,
-    ScrollHandle, Task, Window, div, prelude::*, rgb,
+    ScrollHandle, Task, Window, div, prelude::*, px, rgb,
 };
 use harness::{Agent, domain::project::ProjectConfig};
 use memory::{SessionStore, chat::ChatMessage, session::Session};
@@ -336,6 +336,64 @@ impl AppView {
         }
     }
 
+    fn render_titlebar(&self) -> impl IntoElement {
+        let control = |id: &'static str, glyph: &'static str, hover_bg: u32, danger: bool| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .justify_center()
+                .w(px(44.))
+                .h_full()
+                .cursor_pointer()
+                .text_color(rgb(if danger { TEXT } else { MUTED }))
+                .hover(move |style| style.bg(rgb(hover_bg)).text_color(rgb(TEXT)))
+                .child(glyph)
+        };
+
+        div()
+            .flex()
+            .items_center()
+            .h(px(36.))
+            .flex_none()
+            .bg(rgb(SIDEBAR_BG))
+            .border_b_1()
+            .border_color(rgb(BORDER))
+            .child(
+                div()
+                    .id("titlebar-drag")
+                    .flex_1()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .px_3()
+                    .on_mouse_down(MouseButton::Left, |_, window, _| {
+                        window.start_window_move();
+                    })
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(rgb(MUTED))
+                            .child("Agent Harness"),
+                    ),
+            )
+            .child(
+                control("window-minimize", "–", 0x252b38, false)
+                    .on_click(|_, window, _| window.minimize_window()),
+            )
+            .child(
+                control("window-maximize", "□", 0x252b38, false)
+                    .on_click(|_, window, _| window.zoom_window()),
+            )
+            .child(
+                control("window-close", "✕", 0x3a2226, true).on_click(|_, window, cx| {
+                    window.remove_window();
+                    cx.quit();
+                }),
+            )
+    }
+
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let selected = self.selected;
         let sessions = self.sessions.clone();
@@ -637,19 +695,29 @@ impl Render for AppView {
         div()
             .size_full()
             .flex()
+            .flex_col()
             .bg(rgb(WINDOW_BG))
             .text_color(rgb(TEXT))
             .text_sm()
-            .child(self.render_sidebar(cx))
+            .child(self.render_titlebar())
             .child(
                 div()
                     .flex_1()
-                    .h_full()
+                    .min_h(px(0.))
                     .flex()
-                    .flex_col()
-                    .child(self.render_header(cx))
-                    .child(self.render_messages())
-                    .child(self.render_composer(window, cx)),
+                    .overflow_hidden()
+                    .child(self.render_sidebar(cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .child(self.render_header(cx))
+                            .child(self.render_messages())
+                            .child(self.render_composer(window, cx)),
+                    ),
             )
     }
 }

@@ -3,7 +3,10 @@ mod input;
 
 use clap::Parser;
 use cli::args::GlobalArgs;
-use gpui::{App, Bounds, WindowBounds, WindowOptions, prelude::*, px, size};
+use gpui::{
+    App, Bounds, TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions, prelude::*, px,
+    size,
+};
 use gpui_platform::application;
 
 use crate::app::AppView;
@@ -29,6 +32,12 @@ fn main() {
         let opened = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Agent Harness".into()),
+                    ..Default::default()
+                }),
+                window_decorations: Some(WindowDecorations::Client),
+                window_min_size: Some(size(px(720.), px(480.))),
                 ..Default::default()
             },
             move |window, cx| {
