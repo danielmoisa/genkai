@@ -63,8 +63,19 @@ cargo run -p cli -- sessions rename <uuid> "New title"
 cargo run -p cli -- sessions delete <uuid>
 ```
 
+### Desktop UI
+
+Start the GPUI client with the same config, project, model, and database flags as the CLI:
+
+```bash
+cargo run -p ui -- --config harness.json
+```
+
+The UI keeps a session sidebar on the left and a chat pane on the right. Use **New** to start a session, pick a session to resume it, edit the title field and click **Rename** to rename it, or click **Delete** to remove it. Type a prompt and press Enter to send it (Shift+Enter inserts a newline) or click **Send**.
+
 ### Workspace
 
 - `harness`: agent loop, provider config, project/folder context, tool execution.
 - `memory`: SQLite `SessionStore` for sessions and ordered chat messages.
 - `cli`: argument parsing, config resolution, interactive and one-shot chat, session management.
+- `ui`: GPUI desktop client for chatting and managing persisted sessions.
