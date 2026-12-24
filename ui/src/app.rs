@@ -270,6 +270,22 @@ impl AppView {
         }
     }
 
+    fn activate_column(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        self.ensure_session_state(id, cx);
+        if self.selected != Some(id) {
+            self.selected = Some(id);
+            self.rename = self
+                .sessions
+                .iter()
+                .find(|session| session.id == id)
+                .and_then(|session| session.title.clone())
+                .unwrap_or_default();
+            self.status = None;
+        }
+        self.focus_session_prompt(id, window, cx);
+        cx.notify();
+    }
+
     fn select_session(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
         if !self.columns.contains(&id) {
             self.columns.push(id);
@@ -1136,24 +1152,22 @@ impl AppView {
         } else {
             MUTED
         };
-        let current_model = self.selected_model(id).cloned();
-        let model_label = current_model
-            .as_ref()
-            .map(ModelChoice::label)
-            .unwrap_or_else(|| "No model configured".to_string());
-        let menu_open = self.open_model_menu == Some(id);
-        let model_choices = self.model_choices.clone();
-
         div()
             .id(("column", ix))
             .flex()
             .flex_col()
             .flex_1()
-            .min_w(px(340.))
+            .min_w(px(500.))
             .h_full()
             .border_r_1()
             .border_color(color(BORDER))
             .when(is_selected, |this| this.bg(color("#26221f")))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, window, cx| {
+                    this.activate_column(id, window, cx);
+                }),
+            )
             .child(
                 div()
                     .id(("column-header", ix))
@@ -1274,43 +1288,78 @@ impl AppView {
             )
             .child(
                 div()
-                    .id(("model-selector", ix))
+                    .id(("messages", ix))
+                    .flex_1()
+                    .min_h(px(0.))
+                    .overflow_y_scroll()
+                    .track_scroll(&scroll)
                     .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_3()
-                    .py_1()
-                    .bg(color(PANEL_BG))
-                    .border_b_1()
-                    .border_color(color(BORDER))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.toggle_model_menu(id, cx);
-                    }))
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_xs()
-                            .text_color(color(MUTED))
-                            .child("model"),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .text_xs()
-                            .text_ellipsis()
-                            .text_color(color(if current_model.is_some() { TEXT } else { ERROR }))
-                            .child(model_label),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_xs()
-                            .text_color(color(MUTED))
-                            .child(if menu_open { "▴" } else { "▾" }),
-                    ),
+                    .flex_col()
+                    .gap_4()
+                    .p_4()
+                    .when(messages.is_empty(), |this| {
+                        this.child(
+                            div()
+                                .flex_1()
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .justify_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(color(TEXT))
+                                        .child("Start a conversation with the agent"),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(color(MUTED))
+                                        .child("Prompts appear here as a running transcript."),
+                                ),
+                        )
+                    })
+                    .children(visible_messages(&messages).map(render_message_bubble)),
             )
+            .child(
+                self.render_column_composer(
+                    ix, id, &prompt, &focus, focused, error, is_running, cx,
+                ),
+            )
+            .into_any_element()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_column_composer(
+        &self,
+        ix: usize,
+        id: Uuid,
+        prompt: &str,
+        focus: &FocusHandle,
+        focused: bool,
+        error: Option<String>,
+        busy: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let current_model = self.selected_model(id).cloned();
+        let model_label = current_model
+            .as_ref()
+            .map(ModelChoice::label)
+            .unwrap_or_else(|| "No model configured".to_string());
+        let menu_open = self.open_model_menu == Some(id);
+        let model_choices = self.model_choices.clone();
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .px_3()
+            .pt_3()
+            .pb_2()
+            .border_t_1()
+            .border_color(color(BORDER))
+            .bg(color(PANEL_BG))
             .when(menu_open, |this| {
                 this.child(
                     div()
@@ -1321,8 +1370,9 @@ impl AppView {
                         .max_h(px(220.))
                         .overflow_y_scroll()
                         .p_2()
+                        .rounded_md()
                         .bg(color(INPUT_BG))
-                        .border_b_1()
+                        .border_1()
                         .border_color(color(BORDER))
                         .when(model_choices.is_empty(), |this| {
                             this.child(
@@ -1388,70 +1438,45 @@ impl AppView {
             })
             .child(
                 div()
-                    .id(("messages", ix))
-                    .flex_1()
-                    .min_h(px(0.))
-                    .overflow_y_scroll()
-                    .track_scroll(&scroll)
+                    .id(("model-selector", ix))
                     .flex()
-                    .flex_col()
-                    .gap_4()
-                    .p_4()
-                    .when(messages.is_empty(), |this| {
-                        this.child(
-                            div()
-                                .flex_1()
-                                .flex()
-                                .flex_col()
-                                .items_center()
-                                .justify_center()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .text_color(color(TEXT))
-                                        .child("Start a conversation with the agent"),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(color(MUTED))
-                                        .child("Prompts appear here as a running transcript."),
-                                ),
-                        )
-                    })
-                    .children(visible_messages(&messages).map(render_message_bubble)),
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .bg(color(INPUT_BG))
+                    .border_1()
+                    .border_color(color(BORDER))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(color(HOVER_BG)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.toggle_model_menu(id, cx);
+                    }))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_xs()
+                            .text_color(color(MUTED))
+                            .child("model"),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .text_xs()
+                            .text_ellipsis()
+                            .text_color(color(if current_model.is_some() { TEXT } else { ERROR }))
+                            .child(model_label),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_xs()
+                            .text_color(color(MUTED))
+                            .child(if menu_open { "▴" } else { "▾" }),
+                    ),
             )
-            .child(
-                self.render_column_composer(
-                    ix, id, &prompt, &focus, focused, error, is_running, cx,
-                ),
-            )
-            .into_any_element()
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn render_column_composer(
-        &self,
-        ix: usize,
-        id: Uuid,
-        prompt: &str,
-        focus: &FocusHandle,
-        focused: bool,
-        error: Option<String>,
-        busy: bool,
-        cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .px_3()
-            .pt_3()
-            .pb_2()
-            .border_t_1()
-            .border_color(color(BORDER))
-            .bg(color(PANEL_BG))
             .when_some(error, |this, error| {
                 this.child(
                     div()
