@@ -299,7 +299,15 @@ impl AppView {
     }
 
     fn switch_workspace(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if index >= self.workspaces.len() || index == self.active_workspace {
+        if index >= self.workspaces.len() {
+            return;
+        }
+        if index == self.active_workspace {
+            if let Some(id) = self.selected {
+                self.ensure_session_state(id, cx);
+                self.focus_session_prompt(id, window, cx);
+                cx.notify();
+            }
             return;
         }
         self.active_workspace = index;
@@ -925,12 +933,6 @@ impl AppView {
         let workspace_name = active_workspace
             .map(|workspace| workspace.name.clone())
             .unwrap_or_else(|| "local".to_string());
-        let workspaces: Vec<(usize, String, bool)> = self
-            .workspaces
-            .iter()
-            .enumerate()
-            .map(|(ix, workspace)| (ix, workspace.name.clone(), ix == self.active_workspace))
-            .collect();
         let sessions: Vec<Session> = self
             .sessions
             .iter()
@@ -953,26 +955,6 @@ impl AppView {
             .rounded_bl(px(WINDOW_RADIUS))
             .p_3()
             .gap_3()
-            .child(div().id("workspaces").flex().flex_wrap().gap_1().children(
-                workspaces.into_iter().map(|(ix, name, active)| {
-                    div()
-                        .id(("workspace-tab", ix))
-                        .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .text_xs()
-                        .cursor_pointer()
-                        .bg(color(if active { SELECTED_BG } else { INPUT_BG }))
-                        .border_1()
-                        .border_color(color(if active { ACCENT } else { BORDER }))
-                        .text_color(color(if active { TEXT } else { MUTED }))
-                        .hover(|style| style.bg(color(HOVER_BG)).text_color(color(TEXT)))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.switch_workspace(ix, window, cx);
-                        }))
-                        .child(name)
-                }),
-            ))
             .child(
                 div()
                     .flex()
@@ -1244,62 +1226,108 @@ impl AppView {
                     .cloned()
             })
             .collect();
+        let workspaces: Vec<(usize, String, bool)> = self
+            .workspaces
+            .iter()
+            .enumerate()
+            .map(|(ix, workspace)| (ix, workspace.name.clone(), ix == self.active_workspace))
+            .collect();
 
         div()
-            .id("workspace")
             .flex_1()
             .min_w(px(0.))
             .h_full()
             .flex()
-            .flex_row()
-            .overflow_x_scroll()
-            .track_scroll(&self.columns_scroll)
-            .when(sessions.is_empty(), |this| {
-                this.child(
-                    div()
-                        .flex_1()
-                        .h_full()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .justify_center()
-                        .gap_3()
-                        .child(
+            .flex_col()
+            .child(
+                div()
+                    .id("workspace-tabs")
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .h(px(38.))
+                    .flex_none()
+                    .px_3()
+                    .bg(color(SIDEBAR_BG))
+                    .border_b_1()
+                    .border_color(color(BORDER))
+                    .children(workspaces.into_iter().map(|(ix, name, active)| {
+                        div()
+                            .id(("workspace-tab", ix))
+                            .px_3()
+                            .py_1()
+                            .rounded_md()
+                            .text_xs()
+                            .cursor_pointer()
+                            .bg(color(if active { SELECTED_BG } else { INPUT_BG }))
+                            .border_1()
+                            .border_color(color(if active { ACCENT } else { BORDER }))
+                            .text_color(color(if active { TEXT } else { MUTED }))
+                            .hover(|style| style.bg(color(HOVER_BG)).text_color(color(TEXT)))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.switch_workspace(ix, window, cx);
+                            }))
+                            .child(name)
+                    }))
+                    .when(self.workspaces.len() == 1, |this| {
+                        this.child(div().ml_2().text_xs().text_color(color(MUTED)))
+                    }),
+            )
+            .child(
+                div()
+                    .id("workspace")
+                    .flex_1()
+                    .min_h(px(0.))
+                    .min_w(px(0.))
+                    .flex()
+                    .flex_row()
+                    .overflow_x_scroll()
+                    .track_scroll(&self.columns_scroll)
+                    .when(sessions.is_empty(), |this| {
+                        this.child(
                             div()
-                                .text_sm()
-                                .text_color(color(TEXT))
-                                .child("No open agents"),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(color(MUTED))
-                                .child("Open a session from the sidebar or start a new agent."),
-                        )
-                        .child(
-                            div()
-                                .id("empty-new-session")
-                                .px_3()
-                                .py_2()
-                                .rounded_md()
-                                .bg(color(ACCENT))
-                                .text_color(color("#1a1714"))
-                                .text_xs()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .cursor_pointer()
-                                .hover(|style| style.bg(color("#e39a66")))
-                                .on_click(
-                                    cx.listener(|this, _, window, cx| this.new_session(window, cx)),
+                                .flex_1()
+                                .h_full()
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .justify_center()
+                                .gap_3()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(color(TEXT))
+                                        .child("No open agents"),
                                 )
-                                .child("+ New agent"),
-                        ),
-                )
-            })
-            .children(
-                sessions
-                    .iter()
-                    .enumerate()
-                    .map(|(ix, session)| self.render_session_column(ix, session, window, cx)),
+                                .child(
+                                    div().text_xs().text_color(color(MUTED)).child(
+                                        "Open a session from the sidebar or start a new agent.",
+                                    ),
+                                )
+                                .child(
+                                    div()
+                                        .id("empty-new-session")
+                                        .px_3()
+                                        .py_2()
+                                        .rounded_md()
+                                        .bg(color(ACCENT))
+                                        .text_color(color("#1a1714"))
+                                        .text_xs()
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .cursor_pointer()
+                                        .hover(|style| style.bg(color("#e39a66")))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.new_session(window, cx)
+                                        }))
+                                        .child("+ New agent"),
+                                ),
+                        )
+                    })
+                    .children(
+                        sessions.iter().enumerate().map(|(ix, session)| {
+                            self.render_session_column(ix, session, window, cx)
+                        }),
+                    ),
             )
     }
 
