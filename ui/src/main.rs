@@ -1,5 +1,6 @@
 mod app;
 mod input;
+mod workspace;
 
 use clap::Parser;
 use cli::args::GlobalArgs;

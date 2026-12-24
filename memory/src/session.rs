@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     title TEXT,
     provider_id TEXT,
     model TEXT,
+    workspace_id TEXT,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
 );
@@ -38,6 +39,7 @@ pub struct Session {
     pub title: Option<String>,
     pub provider_id: Option<String>,
     pub model: Option<String>,
+    pub workspace_id: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -62,27 +64,37 @@ impl SessionStore {
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         let _ = conn.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()));
         conn.execute_batch(SCHEMA)?;
-        ensure_session_model_columns(&conn)?;
+        ensure_session_columns(&conn)?;
         Ok(Self { conn })
     }
 
     pub fn create_session(&mut self, title: Option<&str>) -> Result<Session, Error> {
+        self.create_session_in_workspace(title, None)
+    }
+
+    pub fn create_session_in_workspace(
+        &mut self,
+        title: Option<&str>,
+        workspace_id: Option<&str>,
+    ) -> Result<Session, Error> {
         let session = Session {
             id: Uuid::new_v4(),
             title: title.map(str::to_string),
             provider_id: None,
             model: None,
+            workspace_id: workspace_id.map(str::to_string),
             created_at: now_unix(),
             updated_at: now_unix(),
         };
         self.conn.execute(
-            "INSERT INTO sessions (id, title, provider_id, model, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO sessions (id, title, provider_id, model, workspace_id, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
                 session.id.to_string(),
                 session.title,
                 session.provider_id,
                 session.model,
+                session.workspace_id,
                 session.created_at,
                 session.updated_at
             ],
@@ -93,7 +105,7 @@ impl SessionStore {
     pub fn get_session(&self, id: Uuid) -> Result<Option<Session>, Error> {
         self.conn
             .query_row(
-                "SELECT id, title, provider_id, model, created_at, updated_at
+                "SELECT id, title, provider_id, model, workspace_id, created_at, updated_at
                  FROM sessions WHERE id = ?1",
                 params![id.to_string()],
                 row_to_session,
@@ -104,7 +116,7 @@ impl SessionStore {
 
     pub fn list_sessions(&self) -> Result<Vec<Session>, Error> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, title, provider_id, model, created_at, updated_at
+            "SELECT id, title, provider_id, model, workspace_id, created_at, updated_at
              FROM sessions
              ORDER BY updated_at DESC, created_at DESC",
         )?;
@@ -113,6 +125,15 @@ impl SessionStore {
         for row in rows {
             sessions.push(row?);
         }
+        Ok(sessions)
+    }
+
+    pub fn list_workspace_sessions(
+        &self,
+        workspace_id: Option<&str>,
+    ) -> Result<Vec<Session>, Error> {
+        let mut sessions = self.list_sessions()?;
+        sessions.retain(|session| session.workspace_id.as_deref() == workspace_id);
         Ok(sessions)
     }
 
@@ -264,12 +285,13 @@ fn row_to_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
         title: row.get(1)?,
         provider_id: row.get(2)?,
         model: row.get(3)?,
-        created_at: row.get(4)?,
-        updated_at: row.get(5)?,
+        workspace_id: row.get(4)?,
+        created_at: row.get(5)?,
+        updated_at: row.get(6)?,
     })
 }
 
-fn ensure_session_model_columns(conn: &Connection) -> Result<(), Error> {
+fn ensure_session_columns(conn: &Connection) -> Result<(), Error> {
     let mut stmt = conn.prepare("PRAGMA table_info(sessions)")?;
     let columns: Vec<String> = stmt
         .query_map([], |row| row.get::<_, String>(1))?
@@ -279,6 +301,9 @@ fn ensure_session_model_columns(conn: &Connection) -> Result<(), Error> {
     }
     if !columns.iter().any(|column| column == "model") {
         conn.execute("ALTER TABLE sessions ADD COLUMN model TEXT", [])?;
+    }
+    if !columns.iter().any(|column| column == "workspace_id") {
+        conn.execute("ALTER TABLE sessions ADD COLUMN workspace_id TEXT", [])?;
     }
     Ok(())
 }
@@ -384,6 +409,52 @@ mod tests {
             .unwrap();
         assert!(columns.iter().any(|column| column == "provider_id"));
         assert!(columns.iter().any(|column| column == "model"));
+    }
+
+    #[test]
+    fn stores_sessions_in_workspaces() {
+        let mut store = store();
+        let local = store.create_session(Some("Local")).unwrap();
+        let project = store
+            .create_session_in_workspace(Some("Project"), Some("demo"))
+            .unwrap();
+
+        assert_eq!(local.workspace_id, None);
+        assert_eq!(project.workspace_id.as_deref(), Some("demo"));
+
+        let local_sessions = store.list_workspace_sessions(None).unwrap();
+        assert_eq!(local_sessions.len(), 1);
+        assert_eq!(local_sessions[0].id, local.id);
+
+        let demo_sessions = store.list_workspace_sessions(Some("demo")).unwrap();
+        assert_eq!(demo_sessions.len(), 1);
+        assert_eq!(demo_sessions[0].id, project.id);
+    }
+
+    #[test]
+    fn migrates_sessions_without_workspace_column() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE sessions (
+                id TEXT PRIMARY KEY NOT NULL,
+                title TEXT,
+                provider_id TEXT,
+                model TEXT,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );",
+        )
+        .unwrap();
+        let store = SessionStore::from_connection(conn).unwrap();
+        let columns: Vec<String> = store
+            .conn
+            .prepare("PRAGMA table_info(sessions)")
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(1))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert!(columns.iter().any(|column| column == "workspace_id"));
     }
 
     #[test]

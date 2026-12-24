@@ -33,7 +33,9 @@ async fn run_chat(global: &GlobalArgs, chat: ChatArgs) -> CliResult<()> {
         }
         None => {
             let title = chat.title.clone().or_else(|| title_from_prompt(&prompt));
-            store.create_session(title.as_deref())?.id
+            store
+                .create_session_in_workspace(title.as_deref(), global.project.as_deref())?
+                .id
         }
     };
 

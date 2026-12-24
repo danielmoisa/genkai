@@ -90,11 +90,11 @@ Start the GPUI client with the same config, project, model, and database flags a
 cargo run -p ui -- --config genkai.json
 ```
 
-The UI keeps a session sidebar on the left and a chat pane on the right. Use **New** to start a session, pick a session to resume it, edit the title field and click **Rename** to rename it, or click **Delete** to remove it. Type a prompt and press Enter to send it (Shift+Enter inserts a newline) or click **Send**.
+The UI keeps a session sidebar on the left and a workspace of agent columns on the right. Each configured project appears as a workspace tab; the `local` workspace uses the current directory. Workspaces keep their own sessions, open agent columns, column order, and selection while sharing the global provider/model configuration. Use **+ Thread** to start a session in the active workspace, click a session to open it in a column, or use the column controls to select, focus, reorder, or close it. Edit the title field and click **Rename** to rename a session, or click **Delete** to remove it. Type a prompt and press Enter to send it (Shift+Enter inserts a newline) or click **Send**. Each column stores its own model selection and can run concurrently.
 
-### Workspace
+### Crates
 
 - `genkai`: agent loop, provider config, project/folder context, tool execution.
 - `memory`: SQLite `SessionStore` for sessions and ordered chat messages.
 - `cli`: argument parsing, config resolution, interactive and one-shot chat, session management.
-- `ui`: GPUI desktop client for chatting and managing persisted sessions.
+- `ui`: GPUI desktop client for chatting and managing persisted sessions across workspaces.

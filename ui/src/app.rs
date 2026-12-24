@@ -5,10 +5,7 @@ use std::{
 };
 
 use cli::{
-    config::{
-        ModelChoice, db_catalog_path, open_store, resolve_db_path, resolve_model_choices,
-        resolve_workspace,
-    },
+    config::{ModelChoice, db_catalog_path, open_store, resolve_db_path, resolve_model_choices},
     messages::{render_message, title_from_prompt},
 };
 use genkai::{
@@ -23,7 +20,10 @@ use gpui::{
 use memory::{SessionStore, chat::ChatMessage, session::Session};
 use uuid::Uuid;
 
-use crate::input::{backspace, insert_char, is_paste_shortcut, should_submit, visible_messages};
+use crate::{
+    input::{backspace, insert_char, is_paste_shortcut, should_submit, visible_messages},
+    workspace::{Workspace, build_workspaces},
+};
 
 const WINDOW_BG: &str = "#23201d";
 const SIDEBAR_BG: &str = "#1a1714";
@@ -45,8 +45,8 @@ fn color(hex: &str) -> gpui::Rgba {
 pub struct AppView {
     config: Config,
     global_args: cli::args::GlobalArgs,
-    working_dir: PathBuf,
-    project: Option<ProjectConfig>,
+    workspaces: Vec<Workspace>,
+    active_workspace: usize,
     db_path: PathBuf,
     catalog: Option<ModelCatalog>,
     catalog_task: Option<Task<()>>,
@@ -55,7 +55,6 @@ pub struct AppView {
     open_model_menu: Option<Uuid>,
     store: SessionStore,
     sessions: Vec<Session>,
-    columns: Vec<Uuid>,
     known_sessions: HashSet<Uuid>,
     selected: Option<Uuid>,
     messages: HashMap<Uuid, Vec<ChatMessage>>,
@@ -76,8 +75,10 @@ impl AppView {
     pub fn new(global: cli::args::GlobalArgs, cx: &mut Context<Self>) -> Result<Self, String> {
         let config =
             cli::config::load_config(global.config.as_deref()).map_err(|err| err.to_string())?;
-        let (working_dir, project) =
-            resolve_workspace(&config, &global).map_err(|err| err.to_string())?;
+        let current_dir = std::env::current_dir()
+            .map_err(|err| format!("failed to read current directory: {err}"))?;
+        let (workspaces, active_workspace) =
+            build_workspaces(&config, global.project.as_deref(), current_dir)?;
         let db_path = resolve_db_path(&global);
         let store = open_store(&global).map_err(|err| err.to_string())?;
         let catalog_path = db_catalog_path(&global);
@@ -88,8 +89,8 @@ impl AppView {
         let mut app = Self {
             config,
             global_args: global,
-            working_dir,
-            project,
+            workspaces,
+            active_workspace,
             db_path,
             catalog,
             catalog_task: None,
@@ -98,7 +99,6 @@ impl AppView {
             open_model_menu: None,
             store,
             sessions: Vec::new(),
-            columns: Vec::new(),
             known_sessions: HashSet::new(),
             selected: None,
             messages: HashMap::new(),
@@ -115,6 +115,19 @@ impl AppView {
             refresh_task: None,
         };
         app.refresh_sessions();
+        let selected = app
+            .workspaces
+            .get(app.active_workspace)
+            .and_then(|workspace| workspace.selected);
+        if let Some(id) = selected {
+            app.selected = Some(id);
+            app.rename = app
+                .sessions
+                .iter()
+                .find(|session| session.id == id)
+                .and_then(|session| session.title.clone())
+                .unwrap_or_default();
+        }
         app.catalog_task = Some(cx.spawn(async move |this, cx| {
             let loaded = cx
                 .background_spawn(async move {
@@ -140,20 +153,33 @@ impl AppView {
         for id in session_ids {
             app.ensure_session_state(id, cx);
         }
-        if let Some(first) = app
-            .columns
-            .first()
-            .and_then(|id| app.sessions.iter().find(|session| session.id == *id))
-        {
-            app.selected = Some(first.id);
-            app.rename = first.title.clone().unwrap_or_default();
-        }
         Ok(app)
     }
 
     fn refresh_sessions(&mut self) {
         match self.store.list_sessions() {
             Ok(mut sessions) => {
+                for session in &sessions {
+                    if let Some(workspace_id) = session.workspace_id.as_deref()
+                        && !self
+                            .workspaces
+                            .iter()
+                            .any(|workspace| workspace.id.as_deref() == Some(workspace_id))
+                    {
+                        let current_dir = self
+                            .workspaces
+                            .first()
+                            .map(|workspace| workspace.working_dir.clone())
+                            .unwrap_or_else(|| PathBuf::from("."));
+                        self.workspaces.push(Workspace::new(
+                            Some(workspace_id.to_string()),
+                            workspace_id.to_string(),
+                            current_dir,
+                            None,
+                        ));
+                    }
+                }
+
                 let previous: HashMap<Uuid, usize> = self
                     .sessions
                     .iter()
@@ -163,30 +189,84 @@ impl AppView {
                 sessions.sort_by_key(|session| {
                     previous.get(&session.id).copied().unwrap_or(usize::MAX)
                 });
+
                 for session in &sessions {
-                    if self.known_sessions.insert(session.id) {
-                        self.columns.push(session.id);
+                    if self.known_sessions.insert(session.id)
+                        && let Some(workspace) = self
+                            .workspaces
+                            .iter_mut()
+                            .find(|workspace| workspace.id == session.workspace_id)
+                    {
+                        workspace.columns.push(session.id);
                     }
-                }
-                self.columns
-                    .retain(|id| sessions.iter().any(|session| session.id == *id));
-                for session in &sessions {
                     if let (Some(provider_id), Some(model)) = (&session.provider_id, &session.model)
                     {
                         self.model_selections
                             .insert(session.id, (provider_id.clone(), model.clone()));
                     }
                 }
+
+                for workspace in &mut self.workspaces {
+                    workspace.columns.retain(|id| {
+                        sessions.iter().any(|session| {
+                            session.id == *id && session.workspace_id == workspace.id
+                        })
+                    });
+                    if workspace
+                        .selected
+                        .is_some_and(|selected| !workspace.columns.contains(&selected))
+                    {
+                        workspace.selected = workspace.columns.first().copied();
+                    }
+                    if workspace.selected.is_none() {
+                        workspace.selected = workspace.columns.first().copied();
+                    }
+                }
+
                 self.sessions = sessions;
-                if let Some(id) = self.selected
-                    && !self.sessions.iter().any(|session| session.id == id)
+                let active = self.workspaces.get(self.active_workspace);
+                let active_columns = active
+                    .map(|workspace| workspace.columns.clone())
+                    .unwrap_or_default();
+                if self
+                    .selected
+                    .is_some_and(|selected| active_columns.contains(&selected))
                 {
-                    self.selected = None;
+                    if let Some(workspace) = self.workspaces.get_mut(self.active_workspace) {
+                        workspace.selected = self.selected;
+                    }
+                } else {
+                    self.selected = active.and_then(|workspace| workspace.selected);
+                }
+                if self.selected.is_none() {
                     self.rename.clear();
                 }
             }
             Err(err) => self.set_status(format!("failed to list sessions: {err}")),
         }
+    }
+
+    fn set_selected(&mut self, id: Option<Uuid>) {
+        self.selected = id;
+        if let Some(workspace) = self.workspaces.get_mut(self.active_workspace) {
+            workspace.selected = id;
+        }
+    }
+
+    fn current_workspace(&self) -> Option<&Workspace> {
+        self.workspaces.get(self.active_workspace)
+    }
+
+    fn workspace_for_session(&self, id: Uuid) -> Option<&Workspace> {
+        let workspace_id = self
+            .sessions
+            .iter()
+            .find(|session| session.id == id)
+            .and_then(|session| session.workspace_id.as_deref());
+        self.workspaces
+            .iter()
+            .find(|workspace| workspace.id.as_deref() == workspace_id)
+            .or_else(|| self.workspaces.get(self.active_workspace))
     }
 
     fn ensure_session_state(&mut self, id: Uuid, cx: &mut Context<Self>) {
@@ -216,6 +296,43 @@ impl AppView {
 
     fn set_status(&mut self, message: String) {
         self.status = Some(message);
+    }
+
+    fn switch_workspace(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if index >= self.workspaces.len() || index == self.active_workspace {
+            return;
+        }
+        self.active_workspace = index;
+        self.open_model_menu = None;
+        self.status = None;
+        self.rename.clear();
+        let selected = self
+            .workspaces
+            .get(index)
+            .and_then(|workspace| workspace.selected);
+        self.set_selected(selected);
+        if let Some(id) = selected {
+            self.ensure_session_state(id, cx);
+            self.reload_messages_for(id);
+            self.rename = self
+                .sessions
+                .iter()
+                .find(|session| session.id == id)
+                .and_then(|session| session.title.clone())
+                .unwrap_or_default();
+            if let Some(scroll) = self.scrolls.get(&id) {
+                scroll.scroll_to_bottom();
+            }
+            if let Some(ix) = self
+                .workspaces
+                .get(index)
+                .and_then(|workspace| workspace.columns.iter().position(|column| *column == id))
+            {
+                self.columns_scroll.scroll_to_item(ix);
+            }
+            self.focus_session_prompt(id, window, cx);
+        }
+        cx.notify();
     }
 
     fn refresh_model_choices(&mut self) {
@@ -273,7 +390,7 @@ impl AppView {
     fn activate_column(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
         self.ensure_session_state(id, cx);
         if self.selected != Some(id) {
-            self.selected = Some(id);
+            self.set_selected(Some(id));
             self.rename = self
                 .sessions
                 .iter()
@@ -287,11 +404,13 @@ impl AppView {
     }
 
     fn select_session(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.columns.contains(&id) {
-            self.columns.push(id);
+        if let Some(workspace) = self.workspaces.get_mut(self.active_workspace)
+            && !workspace.columns.contains(&id)
+        {
+            workspace.columns.push(id);
         }
         self.ensure_session_state(id, cx);
-        self.selected = Some(id);
+        self.set_selected(Some(id));
         self.rename = self
             .sessions
             .iter()
@@ -303,7 +422,11 @@ impl AppView {
         if let Some(scroll) = self.scrolls.get(&id) {
             scroll.scroll_to_bottom();
         }
-        if let Some(ix) = self.columns.iter().position(|column| *column == id) {
+        if let Some(ix) = self
+            .workspaces
+            .get(self.active_workspace)
+            .and_then(|workspace| workspace.columns.iter().position(|column| *column == id))
+        {
             self.columns_scroll.scroll_to_item(ix);
         }
         self.focus_session_prompt(id, window, cx);
@@ -316,20 +439,29 @@ impl AppView {
             cx.notify();
             return;
         }
-        let Some(pos) = self.columns.iter().position(|column| *column == id) else {
+        let Some(pos) = self
+            .workspaces
+            .get(self.active_workspace)
+            .and_then(|workspace| workspace.columns.iter().position(|column| *column == id))
+        else {
             return;
         };
-        self.columns.retain(|column| *column != id);
+        let next = {
+            let Some(workspace) = self.workspaces.get_mut(self.active_workspace) else {
+                return;
+            };
+            workspace.columns.retain(|column| *column != id);
+            workspace
+                .columns
+                .get(pos)
+                .or_else(|| workspace.columns.last())
+                .copied()
+        };
         if self.open_model_menu == Some(id) {
             self.open_model_menu = None;
         }
         if self.selected == Some(id) {
-            let next = self
-                .columns
-                .get(pos)
-                .or_else(|| self.columns.last())
-                .copied();
-            self.selected = next;
+            self.set_selected(next);
             self.status = None;
             match next {
                 Some(next) => {
@@ -352,27 +484,45 @@ impl AppView {
     }
 
     fn move_column(&mut self, id: Uuid, delta: isize, cx: &mut Context<Self>) {
-        let Some(pos) = self.columns.iter().position(|column| *column == id) else {
+        let Some(workspace) = self.workspaces.get_mut(self.active_workspace) else {
+            return;
+        };
+        let Some(pos) = workspace.columns.iter().position(|column| *column == id) else {
             return;
         };
         let target = pos as isize + delta;
-        if target < 0 || target as usize >= self.columns.len() {
+        if target < 0 || target as usize >= workspace.columns.len() {
             return;
         }
-        self.columns.swap(pos, target as usize);
+        workspace.columns.swap(pos, target as usize);
         cx.notify();
     }
 
     fn new_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.store.create_session(None) {
+        let workspace_id = self
+            .current_workspace()
+            .and_then(|workspace| workspace.id.clone());
+        match self
+            .store
+            .create_session_in_workspace(None, workspace_id.as_deref())
+        {
             Ok(session) => {
-                self.selected = Some(session.id);
                 self.rename.clear();
                 self.status = None;
                 self.errors.remove(&session.id);
                 self.refresh_sessions();
+                self.set_selected(Some(session.id));
                 self.ensure_session_state(session.id, cx);
-                if let Some(ix) = self.columns.iter().position(|column| *column == session.id) {
+                if let Some(ix) = self
+                    .workspaces
+                    .get(self.active_workspace)
+                    .and_then(|workspace| {
+                        workspace
+                            .columns
+                            .iter()
+                            .position(|column| *column == session.id)
+                    })
+                {
                     self.columns_scroll.scroll_to_item(ix);
                 }
                 self.focus_session_prompt(session.id, window, cx);
@@ -402,13 +552,18 @@ impl AppView {
                     self.open_model_menu = None;
                 }
                 self.model_selections.remove(&id);
-                self.columns.retain(|column| *column != id);
+                if let Some(workspace) = self.workspaces.get_mut(self.active_workspace) {
+                    workspace.columns.retain(|column| *column != id);
+                }
                 self.known_sessions.remove(&id);
                 self.rename.clear();
                 self.status = None;
                 self.refresh_sessions();
-                self.selected = self.columns.first().copied();
-                if let Some(next) = self.selected {
+                let next = self
+                    .current_workspace()
+                    .and_then(|workspace| workspace.columns.first().copied());
+                self.set_selected(next);
+                if let Some(next) = next {
                     self.ensure_session_state(next, cx);
                     self.rename = self
                         .sessions
@@ -509,8 +664,10 @@ impl AppView {
         let api_key = choice.api_key;
         let base_url = choice.base_url;
         let model = choice.model;
-        let working_dir = self.working_dir.clone();
-        let project = self.project.clone();
+        let (working_dir, project) = self
+            .workspace_for_session(session_id)
+            .map(|workspace| (workspace.working_dir.clone(), workspace.project.clone()))
+            .unwrap_or_else(|| (PathBuf::from("."), None));
         let db_path = self.db_path.clone();
 
         let task = cx.spawn_in(window, async move |this, cx| {
@@ -763,7 +920,23 @@ impl AppView {
 
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let selected = self.selected;
-        let sessions = self.sessions.clone();
+        let active_workspace = self.current_workspace();
+        let workspace_id = active_workspace.and_then(|workspace| workspace.id.clone());
+        let workspace_name = active_workspace
+            .map(|workspace| workspace.name.clone())
+            .unwrap_or_else(|| "local".to_string());
+        let workspaces: Vec<(usize, String, bool)> = self
+            .workspaces
+            .iter()
+            .enumerate()
+            .map(|(ix, workspace)| (ix, workspace.name.clone(), ix == self.active_workspace))
+            .collect();
+        let sessions: Vec<Session> = self
+            .sessions
+            .iter()
+            .filter(|session| session.workspace_id == workspace_id)
+            .cloned()
+            .collect();
         let running: Vec<Uuid> = self.running.keys().copied().collect();
         let errored: Vec<Uuid> = self.errors.keys().copied().collect();
         let running_count = running.len();
@@ -780,6 +953,26 @@ impl AppView {
             .rounded_bl(px(WINDOW_RADIUS))
             .p_3()
             .gap_3()
+            .child(div().id("workspaces").flex().flex_wrap().gap_1().children(
+                workspaces.into_iter().map(|(ix, name, active)| {
+                    div()
+                        .id(("workspace-tab", ix))
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .text_xs()
+                        .cursor_pointer()
+                        .bg(color(if active { SELECTED_BG } else { INPUT_BG }))
+                        .border_1()
+                        .border_color(color(if active { ACCENT } else { BORDER }))
+                        .text_color(color(if active { TEXT } else { MUTED }))
+                        .hover(|style| style.bg(color(HOVER_BG)).text_color(color(TEXT)))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.switch_workspace(ix, window, cx);
+                        }))
+                        .child(name)
+                }),
+            ))
             .child(
                 div()
                     .flex()
@@ -830,7 +1023,8 @@ impl AppView {
                             .rounded_md()
                             .border_1()
                             .border_color(color(BORDER))
-                            .child("Project"),
+                            .text_ellipsis()
+                            .child(workspace_name),
                     )
                     .child(div().child(if running_count > 0 {
                         format!("{} sessions · {running_count} running", sessions.len())
@@ -1037,8 +1231,11 @@ impl AppView {
     }
 
     fn render_workspace(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let sessions: Vec<Session> = self
-            .columns
+        let columns = self
+            .current_workspace()
+            .map(|workspace| workspace.columns.clone())
+            .unwrap_or_default();
+        let sessions: Vec<Session> = columns
             .iter()
             .filter_map(|id| {
                 self.sessions
@@ -1349,6 +1546,10 @@ impl AppView {
             .unwrap_or_else(|| "No model configured".to_string());
         let menu_open = self.open_model_menu == Some(id);
         let model_choices = self.model_choices.clone();
+        let working_dir = self
+            .workspace_for_session(id)
+            .map(|workspace| workspace.working_dir.display().to_string())
+            .unwrap_or_default();
 
         div()
             .flex()
@@ -1558,12 +1759,7 @@ impl AppView {
                     .text_xs()
                     .text_color(color(MUTED))
                     .child("Enter to send · Shift+Enter newline")
-                    .child(
-                        div()
-                            .min_w(px(0.))
-                            .text_ellipsis()
-                            .child(self.working_dir.display().to_string()),
-                    ),
+                    .child(div().min_w(px(0.)).text_ellipsis().child(working_dir)),
             )
             .into_any_element()
     }
