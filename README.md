@@ -49,6 +49,8 @@ Configure one or more OpenAI-compatible providers under `providers`:
 
 Provider ids match [models.dev](https://models.dev/) provider keys. Genkai fetches the models.dev catalog (cached in `.genkai/models.dev.json`) for provider display names, API base URLs, env key fallbacks such as `OPENROUTER_API_KEY`, and model metadata. Leave `models` empty to expose every model from the catalog for that provider. Providers with a custom `base_url` can use any id.
 
+Use the **⚙ Providers & models** button at the bottom of the desktop sidebar to add, edit, delete, and save providers directly from the UI. Changes are written to the active config file (`genkai.json` by default).
+
 Each agent column in the desktop UI has a model selector. The selected model is stored on the session and used for that agent's turns; other agents can run different models concurrently.
 
 A project selects the working folder and adds folder context to the system prompt:

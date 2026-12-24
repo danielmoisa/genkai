@@ -60,6 +60,17 @@ impl ModelChoice {
     }
 }
 
+pub fn config_write_path(path: Option<&Path>) -> PathBuf {
+    match path {
+        Some(path) => path.to_path_buf(),
+        None => AUTO_CONFIG_FILES
+            .iter()
+            .map(PathBuf::from)
+            .find(|candidate| candidate.exists())
+            .unwrap_or_else(|| PathBuf::from(AUTO_CONFIG_FILES[0])),
+    }
+}
+
 pub fn load_config(path: Option<&Path>) -> CliResult<Config> {
     let path = match path {
         Some(path) => {

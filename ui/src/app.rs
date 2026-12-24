@@ -1,17 +1,24 @@
 use std::{
     collections::{HashMap, HashSet},
+    fs,
     path::PathBuf,
     time::Duration,
 };
 
 use cli::{
-    config::{ModelChoice, db_catalog_path, open_store, resolve_db_path, resolve_model_choices},
+    config::{
+        ModelChoice, config_write_path, db_catalog_path, open_store, resolve_db_path,
+        resolve_model_choices,
+    },
     messages::{render_message, title_from_prompt},
 };
 use genkai::{
     Agent,
     catalog::ModelCatalog,
-    domain::{config::Config, project::ProjectConfig},
+    domain::{
+        config::{Config, ProviderConfig},
+        project::ProjectConfig,
+    },
 };
 use gpui::{
     Context, CursorStyle, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, Render,
@@ -42,12 +49,95 @@ fn color(hex: &str) -> gpui::Rgba {
     rgb(u32::from_str_radix(hex.trim_start_matches('#'), 16).expect("invalid hex color"))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConfigField {
+    ProviderId,
+    Name,
+    BaseUrl,
+    ApiKey,
+    Models,
+}
+
+impl ConfigField {
+    fn id(self) -> &'static str {
+        match self {
+            Self::ProviderId => "config-provider-id",
+            Self::Name => "config-name",
+            Self::BaseUrl => "config-base-url",
+            Self::ApiKey => "config-api-key",
+            Self::Models => "config-models",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+struct ProviderForm {
+    provider_id: String,
+    name: String,
+    base_url: String,
+    api_key: String,
+    models: String,
+}
+
+impl ProviderForm {
+    fn from_provider(provider: &ProviderConfig) -> Self {
+        Self {
+            provider_id: provider.id.clone(),
+            name: provider.name.clone().unwrap_or_default(),
+            base_url: provider.base_url.clone().unwrap_or_default(),
+            api_key: provider.api_key.clone(),
+            models: provider.models.join(", "),
+        }
+    }
+
+    fn apply_to(&self, provider: &mut ProviderConfig) {
+        provider.id = self.provider_id.trim().to_string();
+        provider.name = non_empty(&self.name);
+        provider.base_url = non_empty(&self.base_url);
+        provider.api_key = self.api_key.trim().to_string();
+        provider.models = self
+            .models
+            .split(',')
+            .map(str::trim)
+            .filter(|model| !model.is_empty())
+            .map(str::to_string)
+            .collect();
+    }
+
+    fn field_mut(&mut self, field: ConfigField) -> &mut String {
+        match field {
+            ConfigField::ProviderId => &mut self.provider_id,
+            ConfigField::Name => &mut self.name,
+            ConfigField::BaseUrl => &mut self.base_url,
+            ConfigField::ApiKey => &mut self.api_key,
+            ConfigField::Models => &mut self.models,
+        }
+    }
+}
+
+fn non_empty(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
 pub struct AppView {
     config: Config,
     global_args: cli::args::GlobalArgs,
     workspaces: Vec<Workspace>,
     active_workspace: usize,
     db_path: PathBuf,
+    config_path: PathBuf,
+    show_config: bool,
+    config_draft: Config,
+    selected_provider: Option<usize>,
+    provider_form: ProviderForm,
+    config_error: Option<String>,
+    config_status: Option<String>,
+    config_provider_id_focus: FocusHandle,
+    config_name_focus: FocusHandle,
+    config_base_url_focus: FocusHandle,
+    config_api_key_focus: FocusHandle,
+    config_models_focus: FocusHandle,
     catalog: Option<ModelCatalog>,
     catalog_task: Option<Task<()>>,
     model_choices: Vec<ModelChoice>,
@@ -80,6 +170,7 @@ impl AppView {
         let (workspaces, active_workspace) =
             build_workspaces(&config, global.project.as_deref(), current_dir)?;
         let db_path = resolve_db_path(&global);
+        let config_path = config_write_path(global.config.as_deref());
         let store = open_store(&global).map_err(|err| err.to_string())?;
         let catalog_path = db_catalog_path(&global);
         let catalog = ModelCatalog::load_cache(&catalog_path, Duration::from_secs(24 * 60 * 60));
@@ -92,6 +183,18 @@ impl AppView {
             workspaces,
             active_workspace,
             db_path,
+            config_path,
+            show_config: false,
+            config_draft: Config::default(),
+            selected_provider: None,
+            provider_form: ProviderForm::default(),
+            config_error: None,
+            config_status: None,
+            config_provider_id_focus: cx.focus_handle(),
+            config_name_focus: cx.focus_handle(),
+            config_base_url_focus: cx.focus_handle(),
+            config_api_key_focus: cx.focus_handle(),
+            config_models_focus: cx.focus_handle(),
             catalog,
             catalog_task: None,
             model_choices,
@@ -311,6 +414,7 @@ impl AppView {
             return;
         }
         self.active_workspace = index;
+        self.show_config = false;
         self.open_model_menu = None;
         self.status = None;
         self.rename.clear();
@@ -417,6 +521,7 @@ impl AppView {
         {
             workspace.columns.push(id);
         }
+        self.show_config = false;
         self.ensure_session_state(id, cx);
         self.set_selected(Some(id));
         self.rename = self
@@ -515,6 +620,7 @@ impl AppView {
             .create_session_in_workspace(None, workspace_id.as_deref())
         {
             Ok(session) => {
+                self.show_config = false;
                 self.rename.clear();
                 self.status = None;
                 self.errors.remove(&session.id);
@@ -850,6 +956,589 @@ impl AppView {
             insert_char(&mut self.rename, text);
             cx.notify();
         }
+    }
+
+    fn provider_focus_ref(&self, field: ConfigField) -> &FocusHandle {
+        match field {
+            ConfigField::ProviderId => &self.config_provider_id_focus,
+            ConfigField::Name => &self.config_name_focus,
+            ConfigField::BaseUrl => &self.config_base_url_focus,
+            ConfigField::ApiKey => &self.config_api_key_focus,
+            ConfigField::Models => &self.config_models_focus,
+        }
+    }
+
+    fn focus_config_field(
+        &mut self,
+        field: ConfigField,
+        _: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let handle = self.provider_focus_ref(field).clone();
+        window.focus(&handle, cx);
+        cx.notify();
+    }
+
+    fn on_config_field_key(
+        &mut self,
+        field: ConfigField,
+        event: &KeyDownEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let keystroke = &event.keystroke;
+        if is_paste_shortcut(
+            &keystroke.key,
+            keystroke.modifiers.control,
+            keystroke.modifiers.platform,
+        ) {
+            if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                self.provider_form
+                    .field_mut(field)
+                    .push_str(&text.replace(['\n', '\r'], " "));
+            }
+            cx.notify();
+            return;
+        }
+        if keystroke.key == "backspace" {
+            backspace(self.provider_form.field_mut(field));
+            cx.notify();
+            return;
+        }
+        if keystroke.modifiers.control || keystroke.modifiers.platform || keystroke.modifiers.alt {
+            return;
+        }
+        if let Some(text) = keystroke.key_char.as_deref() {
+            insert_char(self.provider_form.field_mut(field), text);
+            cx.notify();
+        }
+    }
+
+    fn load_provider_form(&mut self) {
+        let form = self
+            .selected_provider
+            .and_then(|ix| self.config_draft.providers.get(ix))
+            .map(ProviderForm::from_provider)
+            .unwrap_or_default();
+        self.provider_form = form;
+    }
+
+    fn commit_provider_form(&mut self) {
+        let Some(ix) = self.selected_provider else {
+            return;
+        };
+        let form = self.provider_form.clone();
+        if let Some(provider) = self.config_draft.providers.get_mut(ix) {
+            form.apply_to(provider);
+        }
+    }
+
+    fn open_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_config = true;
+        self.config_draft = self.config.clone();
+        self.config_error = None;
+        self.config_status = None;
+        self.selected_provider = (!self.config_draft.providers.is_empty()).then_some(0);
+        self.load_provider_form();
+        let handle = self.provider_focus_ref(ConfigField::ProviderId).clone();
+        window.focus(&handle, cx);
+        cx.notify();
+    }
+
+    fn toggle_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.show_config {
+            self.show_config = false;
+            cx.notify();
+        } else {
+            self.open_config(window, cx);
+        }
+    }
+
+    fn select_provider_editor(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_provider_form();
+        if ix >= self.config_draft.providers.len() {
+            return;
+        }
+        self.selected_provider = Some(ix);
+        self.load_provider_form();
+        self.config_error = None;
+        self.config_status = None;
+        let handle = self.provider_focus_ref(ConfigField::ProviderId).clone();
+        window.focus(&handle, cx);
+        cx.notify();
+    }
+
+    fn add_provider(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_provider_form();
+        let ix = self.config_draft.providers.len();
+        self.config_draft.providers.push(ProviderConfig {
+            id: String::new(),
+            name: None,
+            api_key: String::new(),
+            base_url: None,
+            models: Vec::new(),
+        });
+        self.selected_provider = Some(ix);
+        self.provider_form = ProviderForm::default();
+        self.config_error = None;
+        self.config_status = None;
+        let handle = self.provider_focus_ref(ConfigField::ProviderId).clone();
+        window.focus(&handle, cx);
+        cx.notify();
+    }
+
+    fn delete_provider(&mut self, cx: &mut Context<Self>) {
+        let Some(ix) = self.selected_provider else {
+            return;
+        };
+        if ix >= self.config_draft.providers.len() {
+            return;
+        }
+        self.config_draft.providers.remove(ix);
+        self.selected_provider = if self.config_draft.providers.is_empty() {
+            None
+        } else {
+            Some(ix.min(self.config_draft.providers.len() - 1))
+        };
+        self.load_provider_form();
+        self.config_error = None;
+        self.config_status = None;
+        cx.notify();
+    }
+
+    fn save_providers(&mut self, cx: &mut Context<Self>) {
+        self.commit_provider_form();
+        if let Some(ix) = self
+            .config_draft
+            .providers
+            .iter()
+            .position(|provider| provider.id.trim().is_empty())
+        {
+            self.config_error = Some(format!("Provider {} needs an id", ix + 1));
+            self.config_status = None;
+            cx.notify();
+            return;
+        }
+        let mut seen = HashSet::new();
+        if let Some(duplicate) = self
+            .config_draft
+            .providers
+            .iter()
+            .map(|provider| provider.id.trim().to_string())
+            .find(|id| !seen.insert(id.clone()))
+        {
+            self.config_error = Some(format!("Duplicate provider id: {duplicate}"));
+            self.config_status = None;
+            cx.notify();
+            return;
+        }
+        let json = match serde_json::to_string_pretty(&self.config_draft) {
+            Ok(json) => json,
+            Err(err) => {
+                self.config_error = Some(format!("failed to serialize config: {err}"));
+                self.config_status = None;
+                cx.notify();
+                return;
+            }
+        };
+        let write = (|| -> Result<(), String> {
+            if let Some(parent) = self
+                .config_path
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+            {
+                fs::create_dir_all(parent)
+                    .map_err(|err| format!("failed to create {}: {err}", parent.display()))?;
+            }
+            fs::write(&self.config_path, format!("{json}\n"))
+                .map_err(|err| format!("failed to write {}: {err}", self.config_path.display()))
+        })();
+        if let Err(err) = write {
+            self.config_error = Some(err);
+            self.config_status = None;
+            cx.notify();
+            return;
+        }
+        self.config = self.config_draft.clone();
+        self.refresh_model_choices();
+        self.config_error = None;
+        self.config_status = Some(format!("Saved providers to {}", self.config_path.display()));
+        cx.notify();
+    }
+
+    fn render_config_field(
+        &self,
+        label: &str,
+        hint: &str,
+        value: &str,
+        field: ConfigField,
+        focus: &FocusHandle,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let focused = focus.is_focused(window);
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(color(MUTED))
+                    .child(label.to_string()),
+            )
+            .child(
+                div()
+                    .id(field.id())
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .bg(color(INPUT_BG))
+                    .border_1()
+                    .border_color(color(if focused { ACCENT } else { BORDER }))
+                    .cursor(CursorStyle::IBeam)
+                    .track_focus(focus)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event, window, cx| {
+                            this.focus_config_field(field, event, window, cx)
+                        }),
+                    )
+                    .on_key_down(cx.listener(move |this, event, _, cx| {
+                        this.on_config_field_key(field, event, cx)
+                    }))
+                    .child(if value.is_empty() {
+                        div()
+                            .text_xs()
+                            .text_color(color(MUTED))
+                            .child(hint.to_string())
+                    } else {
+                        div().text_xs().text_color(color(TEXT)).child(format!(
+                            "{}{}",
+                            value,
+                            if focused { "▌" } else { "" }
+                        ))
+                    }),
+            )
+            .into_any_element()
+    }
+
+    fn render_config_panel(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let providers = self.config_draft.providers.clone();
+        let selected = self.selected_provider;
+        let form = self.provider_form.clone();
+        let error = self.config_error.clone();
+        let status = self.config_status.clone();
+        let config_path = self.config_path.display().to_string();
+        let model_count = self.model_choices.len();
+
+        div()
+            .flex_1()
+            .min_w(px(0.))
+            .h_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .h(px(38.))
+                    .flex_none()
+                    .px_4()
+                    .bg(color(SIDEBAR_BG))
+                    .border_b_1()
+                    .border_color(color(BORDER))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(color(TEXT))
+                                    .child("Providers & models"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(color(MUTED))
+                                    .child(format!("{model_count} models available")),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("close-config")
+                            .px_3()
+                            .py_1()
+                            .rounded_md()
+                            .bg(color(SELECTED_BG))
+                            .text_xs()
+                            .text_color(color(TEXT))
+                            .cursor_pointer()
+                            .hover(|style| style.bg(color(HOVER_BG)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.show_config = false;
+                                cx.notify();
+                            }))
+                            .child("Done"),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .child(
+                        div()
+                            .w(px(240.))
+                            .h_full()
+                            .flex_none()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .p_3()
+                            .border_r_1()
+                            .border_color(color(BORDER))
+                            .child(
+                                div()
+                                    .id("provider-list")
+                                    .flex_1()
+                                    .min_h(px(0.))
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .overflow_y_scroll()
+                                    .when(providers.is_empty(), |this| {
+                                        this.child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(color(MUTED))
+                                                .child("No providers configured"),
+                                        )
+                                    })
+                                    .children(providers.iter().enumerate().map(
+                                        |(ix, provider)| {
+                                            let active = selected == Some(ix);
+                                            let id_label = if provider.id.trim().is_empty() {
+                                                "(new provider)".to_string()
+                                            } else {
+                                                provider.id.clone()
+                                            };
+                                            let label = provider
+                                                .name
+                                                .clone()
+                                                .filter(|name| !name.trim().is_empty())
+                                                .unwrap_or(id_label);
+                                            let model_label = if provider.models.is_empty() {
+                                                "catalog models".to_string()
+                                            } else {
+                                                format!("{} models", provider.models.len())
+                                            };
+                                            div()
+                                                .id(("provider-item", ix))
+                                                .px_2()
+                                                .py_2()
+                                                .rounded_md()
+                                                .cursor_pointer()
+                                                .bg(color(if active {
+                                                    SELECTED_BG
+                                                } else {
+                                                    SIDEBAR_BG
+                                                }))
+                                                .hover(|style| style.bg(color(HOVER_BG)))
+                                                .on_click(cx.listener(
+                                                    move |this, _, window, cx| {
+                                                        this.select_provider_editor(ix, window, cx)
+                                                    },
+                                                ))
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .flex_col()
+                                                        .gap_1()
+                                                        .child(
+                                                            div()
+                                                                .text_xs()
+                                                                .text_color(color(if active {
+                                                                    TEXT
+                                                                } else {
+                                                                    MUTED
+                                                                }))
+                                                                .text_ellipsis()
+                                                                .child(label),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_xs()
+                                                                .text_color(color(MUTED))
+                                                                .text_ellipsis()
+                                                                .child(model_label),
+                                                        ),
+                                                )
+                                        },
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .id("add-provider")
+                                    .px_2()
+                                    .py_2()
+                                    .rounded_md()
+                                    .border_1()
+                                    .border_color(color(BORDER))
+                                    .text_xs()
+                                    .text_color(color(ACCENT))
+                                    .cursor_pointer()
+                                    .hover(|style| style.bg(color(HOVER_BG)))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.add_provider(window, cx);
+                                    }))
+                                    .child("+ Add provider"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(color(MUTED))
+                                    .text_ellipsis()
+                                    .child(config_path),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("config-form")
+                            .flex_1()
+                            .min_w(px(0.))
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .gap_3()
+                            .p_4()
+                            .overflow_y_scroll()
+                            .when_some(error, |this, error| {
+                                this.child(
+                                    div()
+                                        .px_3()
+                                        .py_2()
+                                        .rounded_md()
+                                        .bg(color("#4a2a1e"))
+                                        .text_color(color(ERROR))
+                                        .text_xs()
+                                        .child(error),
+                                )
+                            })
+                            .when_some(status, |this, status| {
+                                this.child(
+                                    div()
+                                        .px_3()
+                                        .py_2()
+                                        .rounded_md()
+                                        .bg(color(SELECTED_BG))
+                                        .text_color(color(ACCENT))
+                                        .text_xs()
+                                        .child(status),
+                                )
+                            })
+                            .when(selected.is_none(), |this| {
+                                this.child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(color(MUTED))
+                                        .child("Add a provider to configure models."),
+                                )
+                            })
+                            .when(selected.is_some(), |this| {
+                                this.child(self.render_config_field(
+                                    "Provider ID",
+                                    "openrouter, ollama, or a custom id",
+                                    &form.provider_id,
+                                    ConfigField::ProviderId,
+                                    &self.config_provider_id_focus,
+                                    window,
+                                    cx,
+                                ))
+                                .child(self.render_config_field(
+                                    "Display name (optional)",
+                                    "OpenRouter",
+                                    &form.name,
+                                    ConfigField::Name,
+                                    &self.config_name_focus,
+                                    window,
+                                    cx,
+                                ))
+                                .child(self.render_config_field(
+                                    "Base URL (optional)",
+                                    "filled from models.dev catalog or provider default",
+                                    &form.base_url,
+                                    ConfigField::BaseUrl,
+                                    &self.config_base_url_focus,
+                                    window,
+                                    cx,
+                                ))
+                                .child(self.render_config_field(
+                                    "API key (optional if env var is set)",
+                                    "sk-...",
+                                    &form.api_key,
+                                    ConfigField::ApiKey,
+                                    &self.config_api_key_focus,
+                                    window,
+                                    cx,
+                                ))
+                                .child(self.render_config_field(
+                                    "Models (comma separated, empty uses catalog)",
+                                    "anthropic/claude-sonnet-4, openai/gpt-4.1",
+                                    &form.models,
+                                    ConfigField::Models,
+                                    &self.config_models_focus,
+                                    window,
+                                    cx,
+                                ))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .pt_2()
+                                        .child(
+                                            div()
+                                                .id("save-providers")
+                                                .px_3()
+                                                .py_2()
+                                                .rounded_md()
+                                                .bg(color(ACCENT))
+                                                .text_color(color("#1a1714"))
+                                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                .text_xs()
+                                                .cursor_pointer()
+                                                .hover(|style| style.bg(color("#e39a66")))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.save_providers(cx);
+                                                }))
+                                                .child("Save"),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("delete-provider")
+                                                .px_3()
+                                                .py_2()
+                                                .rounded_md()
+                                                .border_1()
+                                                .border_color(color(BORDER))
+                                                .text_xs()
+                                                .text_color(color(ERROR))
+                                                .cursor_pointer()
+                                                .hover(|style| style.bg(color("#4a2a1e")))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.delete_provider(cx);
+                                                }))
+                                                .child("Delete provider"),
+                                        ),
+                                )
+                            }),
+                    ),
+            )
     }
 
     fn render_titlebar(&self) -> impl IntoElement {
@@ -1194,6 +1883,23 @@ impl AppView {
                     .pt_2()
                     .border_t_1()
                     .border_color(color(BORDER))
+                    .child(
+                        div()
+                            .id("open-config")
+                            .px_2()
+                            .py_2()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(color(BORDER))
+                            .text_xs()
+                            .text_color(color(if self.show_config { ACCENT } else { TEXT }))
+                            .cursor_pointer()
+                            .hover(|style| style.bg(color(HOVER_BG)))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_config(window, cx);
+                            }))
+                            .child("⚙ Providers & models"),
+                    )
                     .child(
                         div()
                             .text_xs()
@@ -1808,7 +2514,11 @@ impl Render for AppView {
                     .flex()
                     .overflow_hidden()
                     .child(self.render_sidebar(cx))
-                    .child(self.render_workspace(window, cx)),
+                    .child(if self.show_config {
+                        self.render_config_panel(window, cx).into_any_element()
+                    } else {
+                        self.render_workspace(window, cx).into_any_element()
+                    }),
             )
     }
 }
@@ -1882,4 +2592,51 @@ fn run_turn(
             .await
             .map_err(|err| format!("agent error: {err}"))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn provider_form_round_trips_provider() {
+        let provider = ProviderConfig {
+            id: "openrouter".to_string(),
+            name: Some("OpenRouter".to_string()),
+            api_key: "key".to_string(),
+            base_url: Some("https://example.test/v1".to_string()),
+            models: vec!["model-a".to_string(), "model-b".to_string()],
+        };
+        let form = ProviderForm::from_provider(&provider);
+        let mut updated = provider.clone();
+        form.apply_to(&mut updated);
+        assert_eq!(updated, provider);
+    }
+
+    #[test]
+    fn provider_form_trims_and_splits_models() {
+        let form = ProviderForm {
+            provider_id: "  ollama  ".to_string(),
+            name: "  ".to_string(),
+            base_url: " http://localhost:11434/v1 ".to_string(),
+            api_key: " key ".to_string(),
+            models: " qwen2.5-coder:7b, , llama3 ".to_string(),
+        };
+        let mut provider = ProviderConfig {
+            id: String::new(),
+            name: None,
+            api_key: String::new(),
+            base_url: None,
+            models: Vec::new(),
+        };
+        form.apply_to(&mut provider);
+        assert_eq!(provider.id, "ollama");
+        assert_eq!(provider.name, None);
+        assert_eq!(
+            provider.base_url.as_deref(),
+            Some("http://localhost:11434/v1")
+        );
+        assert_eq!(provider.api_key, "key");
+        assert_eq!(provider.models, vec!["qwen2.5-coder:7b", "llama3"]);
+    }
 }
