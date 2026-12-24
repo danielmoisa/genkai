@@ -34,7 +34,22 @@ Omit the prompt to start an interactive chat. Type `exit` or press Ctrl-D to qui
 
 ### Config and projects
 
-The CLI auto-discovers `genkai.json` or `config.json` in the current directory. Use `--config <path>` to select a file explicitly. Copy `genkai.example.json` to get started.
+The CLI and desktop UI auto-discover `genkai.json` or `config.json` in the current directory. Use `--config <path>` to select a file explicitly. Copy `genkai.example.json` to get started.
+
+Configure one or more OpenAI-compatible providers under `providers`:
+
+```json
+{
+  "providers": [
+    { "id": "openrouter", "api_key": "", "models": ["anthropic/claude-sonnet-4"] },
+    { "id": "ollama", "name": "Ollama", "base_url": "http://localhost:11434/v1", "models": ["qwen2.5-coder:7b"] }
+  ]
+}
+```
+
+Provider ids match [models.dev](https://models.dev/) provider keys. Genkai fetches the models.dev catalog (cached in `.genkai/models.dev.json`) for provider display names, API base URLs, env key fallbacks such as `OPENROUTER_API_KEY`, and model metadata. Leave `models` empty to expose every model from the catalog for that provider. Providers with a custom `base_url` can use any id.
+
+Each agent column in the desktop UI has a model selector. The selected model is stored on the session and used for that agent's turns; other agents can run different models concurrently.
 
 A project selects the working folder and adds folder context to the system prompt:
 
@@ -43,10 +58,10 @@ cargo run -p cli -- --config genkai.json --project demo chat \
   "Find and fix the failing tests"
 ```
 
-Provider resolution order:
+Legacy `llm_provider` config remains supported. Provider resolution order:
 
-- API key: `--api-key`, config, `GENKAI_API_KEY`. Local base URLs get an `ollama` placeholder key.
-- Base URL: `--base-url`, config, `GENKAI_BASE_URL`, `OLLAMA_HOST` (normalized to `/v1`), then the local default.
+- API key: `--api-key`, config, models.dev env var for named providers, `GENKAI_API_KEY`. Local base URLs get an `ollama` placeholder key.
+- Base URL: `--base-url`, config, models.dev catalog, `GENKAI_BASE_URL`, `OLLAMA_HOST` (normalized to `/v1`), then the local default.
 - Model: `--model`, first configured model, then the provider default.
 
 ### Persistent sessions

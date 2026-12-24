@@ -5,6 +5,9 @@ use serde::{Deserialize, Serialize};
 pub struct Config {
     #[serde(default)]
     pub llm_provider: Vec<LlmProviderConfig>,
+    /// Model providers keyed by their models.dev id (or a custom id).
+    #[serde(default)]
+    pub providers: Vec<ProviderConfig>,
     #[serde(default)]
     pub projects: Vec<ProjectConfig>,
 }
@@ -18,11 +21,32 @@ pub struct LlmProviderConfig {
     pub models: Vec<String>,
 }
 
+/// A provider entry that can point at any OpenAI-compatible endpoint.
+///
+/// `id` matches a models.dev provider key when available, so the catalog can
+/// fill in the display name, base URL, env key name, and model metadata.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, PartialOrd)]
+pub struct ProviderConfig {
+    pub id: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub api_key: String,
+    #[serde(default)]
+    pub base_url: Option<String>,
+    #[serde(default)]
+    pub models: Vec<String>,
+}
+
 impl Config {
     pub fn llm_provider_config(&self, name: LlmProvider) -> Option<&LlmProviderConfig> {
         self.llm_provider
             .iter()
             .find(|provider| provider.name == name)
+    }
+
+    pub fn provider_config(&self, id: &str) -> Option<&ProviderConfig> {
+        self.providers.iter().find(|provider| provider.id == id)
     }
 }
 
@@ -38,6 +62,7 @@ mod tests {
                 base_url: None,
                 models: vec!["qwen2.5-coder:7b".to_string()],
             }],
+            providers: Vec::new(),
             projects: Vec::new(),
         }
     }
@@ -50,6 +75,33 @@ mod tests {
             .expect("provider config should exist");
         assert_eq!(provider.api_key, "test-key");
         assert_eq!(provider.models, vec!["qwen2.5-coder:7b"]);
+    }
+
+    #[test]
+    fn deserializes_provider_catalog_config() {
+        let config: Config = serde_json::from_str(
+            r#"{
+                "providers": [
+                    {"id":"openrouter","api_key":"k","models":["anthropic/claude-sonnet-4"]},
+                    {"id":"ollama","base_url":"http://localhost:11434/v1","models":["qwen2.5-coder:7b"]}
+                ]
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(config.providers.len(), 2);
+        assert_eq!(
+            config.provider_config("openrouter").unwrap().models.len(),
+            1
+        );
+        assert_eq!(
+            config
+                .provider_config("ollama")
+                .unwrap()
+                .base_url
+                .as_deref(),
+            Some("http://localhost:11434/v1")
+        );
+        assert!(config.providers[1].api_key.is_empty());
     }
 
     #[test]

@@ -5,10 +5,17 @@ use std::{
 };
 
 use cli::{
-    config::{ResolvedConfig, open_store, resolve_db_path},
+    config::{
+        ModelChoice, db_catalog_path, open_store, resolve_db_path, resolve_model_choices,
+        resolve_workspace,
+    },
     messages::{render_message, title_from_prompt},
 };
-use genkai::{Agent, domain::project::ProjectConfig};
+use genkai::{
+    Agent,
+    catalog::ModelCatalog,
+    domain::{config::Config, project::ProjectConfig},
+};
 use gpui::{
     Context, CursorStyle, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, Render,
     ScrollHandle, Task, Window, div, prelude::*, px, rgb,
@@ -36,8 +43,16 @@ fn color(hex: &str) -> gpui::Rgba {
 }
 
 pub struct AppView {
-    resolved: ResolvedConfig,
+    config: Config,
+    global_args: cli::args::GlobalArgs,
+    working_dir: PathBuf,
+    project: Option<ProjectConfig>,
     db_path: PathBuf,
+    catalog: Option<ModelCatalog>,
+    catalog_task: Option<Task<()>>,
+    model_choices: Vec<ModelChoice>,
+    model_selections: HashMap<Uuid, (String, String)>,
+    open_model_menu: Option<Uuid>,
     store: SessionStore,
     sessions: Vec<Session>,
     columns: Vec<Uuid>,
@@ -61,14 +76,26 @@ impl AppView {
     pub fn new(global: cli::args::GlobalArgs, cx: &mut Context<Self>) -> Result<Self, String> {
         let config =
             cli::config::load_config(global.config.as_deref()).map_err(|err| err.to_string())?;
-        let resolved =
-            cli::config::resolve_config(&config, &global).map_err(|err| err.to_string())?;
+        let (working_dir, project) =
+            resolve_workspace(&config, &global).map_err(|err| err.to_string())?;
         let db_path = resolve_db_path(&global);
         let store = open_store(&global).map_err(|err| err.to_string())?;
+        let catalog_path = db_catalog_path(&global);
+        let catalog = ModelCatalog::load_cache(&catalog_path, Duration::from_secs(24 * 60 * 60));
+        let model_choices = resolve_model_choices(&config, catalog.as_ref(), &global)
+            .map_err(|err| err.to_string())?;
 
         let mut app = Self {
-            resolved,
+            config,
+            global_args: global,
+            working_dir,
+            project,
             db_path,
+            catalog,
+            catalog_task: None,
+            model_choices,
+            model_selections: HashMap::new(),
+            open_model_menu: None,
             store,
             sessions: Vec::new(),
             columns: Vec::new(),
@@ -88,6 +115,27 @@ impl AppView {
             refresh_task: None,
         };
         app.refresh_sessions();
+        app.catalog_task = Some(cx.spawn(async move |this, cx| {
+            let loaded = cx
+                .background_spawn(async move {
+                    let runtime = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .ok()?;
+                    let catalog = runtime.block_on(async { ModelCatalog::fetch().await.ok() })?;
+                    let _ = catalog.save_cache(&catalog_path);
+                    Some(catalog)
+                })
+                .await;
+            if let Some(catalog) = loaded {
+                this.update(cx, |app, cx| {
+                    app.catalog = Some(catalog);
+                    app.refresh_model_choices();
+                    cx.notify();
+                })
+                .ok();
+            }
+        }));
         let session_ids: Vec<Uuid> = app.sessions.iter().map(|session| session.id).collect();
         for id in session_ids {
             app.ensure_session_state(id, cx);
@@ -122,6 +170,13 @@ impl AppView {
                 }
                 self.columns
                     .retain(|id| sessions.iter().any(|session| session.id == *id));
+                for session in &sessions {
+                    if let (Some(provider_id), Some(model)) = (&session.provider_id, &session.model)
+                    {
+                        self.model_selections
+                            .insert(session.id, (provider_id.clone(), model.clone()));
+                    }
+                }
                 self.sessions = sessions;
                 if let Some(id) = self.selected
                     && !self.sessions.iter().any(|session| session.id == id)
@@ -161,6 +216,52 @@ impl AppView {
 
     fn set_status(&mut self, message: String) {
         self.status = Some(message);
+    }
+
+    fn refresh_model_choices(&mut self) {
+        match resolve_model_choices(&self.config, self.catalog.as_ref(), &self.global_args) {
+            Ok(choices) => self.model_choices = choices,
+            Err(err) => self.set_status(format!("failed to resolve models: {err}")),
+        }
+    }
+
+    fn selected_model(&self, id: Uuid) -> Option<&ModelChoice> {
+        if let Some((provider_id, model)) = self.model_selections.get(&id)
+            && let Some(choice) = self
+                .model_choices
+                .iter()
+                .find(|choice| choice.provider_id == *provider_id && choice.model == *model)
+        {
+            return Some(choice);
+        }
+        self.model_choices.first()
+    }
+
+    fn toggle_model_menu(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        self.open_model_menu = if self.open_model_menu == Some(id) {
+            None
+        } else {
+            Some(id)
+        };
+        cx.notify();
+    }
+
+    fn select_model(&mut self, id: Uuid, provider_id: &str, model: &str, cx: &mut Context<Self>) {
+        match self
+            .store
+            .set_session_model(id, Some(provider_id), Some(model))
+        {
+            Ok(true) => {
+                self.model_selections
+                    .insert(id, (provider_id.to_string(), model.to_string()));
+                self.errors.remove(&id);
+                self.status = None;
+            }
+            Ok(false) => self.set_status(format!("session not found: {id}")),
+            Err(err) => self.set_status(format!("failed to save model: {err}")),
+        }
+        self.open_model_menu = None;
+        cx.notify();
     }
 
     fn focus_session_prompt(&self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
@@ -203,6 +304,9 @@ impl AppView {
             return;
         };
         self.columns.retain(|column| *column != id);
+        if self.open_model_menu == Some(id) {
+            self.open_model_menu = None;
+        }
         if self.selected == Some(id) {
             let next = self
                 .columns
@@ -278,6 +382,10 @@ impl AppView {
                 self.prompt_focuses.remove(&id);
                 self.scrolls.remove(&id);
                 self.errors.remove(&id);
+                if self.open_model_menu == Some(id) {
+                    self.open_model_menu = None;
+                }
+                self.model_selections.remove(&id);
                 self.columns.retain(|column| *column != id);
                 self.known_sessions.remove(&id);
                 self.rename.clear();
@@ -337,6 +445,22 @@ impl AppView {
         if prompt.is_empty() {
             return;
         }
+        let Some(choice) = self.selected_model(session_id).cloned() else {
+            self.errors.insert(
+                session_id,
+                "no model configured; add providers and models to genkai.json".to_string(),
+            );
+            cx.notify();
+            return;
+        };
+        if choice.api_key.trim().is_empty() {
+            self.errors.insert(
+                session_id,
+                format!("API key not set for provider: {}", choice.provider_name),
+            );
+            cx.notify();
+            return;
+        }
 
         self.prompts.insert(session_id, String::new());
         let title = self
@@ -366,11 +490,11 @@ impl AppView {
         }
         self.ensure_refresh_loop(window, cx);
 
-        let api_key = self.resolved.api_key.clone();
-        let base_url = self.resolved.base_url.clone();
-        let model = self.resolved.model.clone();
-        let working_dir = self.resolved.working_dir.clone();
-        let project = self.resolved.project.clone();
+        let api_key = choice.api_key;
+        let base_url = choice.base_url;
+        let model = choice.model;
+        let working_dir = self.working_dir.clone();
+        let project = self.project.clone();
         let db_path = self.db_path.clone();
 
         let task = cx.spawn_in(window, async move |this, cx| {
@@ -596,7 +720,13 @@ impl AppView {
                         div()
                             .text_xs()
                             .text_color(color(MUTED))
-                            .child(self.resolved.model.clone()),
+                            .text_ellipsis()
+                            .child(
+                                self.selected
+                                    .and_then(|id| self.selected_model(id))
+                                    .map(|choice| choice.label())
+                                    .unwrap_or_else(|| "no model configured".to_string()),
+                            ),
                     ),
             )
             .child(
@@ -878,7 +1008,7 @@ impl AppView {
                             .text_xs()
                             .text_color(color(MUTED))
                             .text_ellipsis()
-                            .child(self.resolved.base_url.clone()),
+                            .child(format!("{} models configured", self.model_choices.len())),
                     )
                     .child(
                         div()
@@ -1006,6 +1136,13 @@ impl AppView {
         } else {
             MUTED
         };
+        let current_model = self.selected_model(id).cloned();
+        let model_label = current_model
+            .as_ref()
+            .map(ModelChoice::label)
+            .unwrap_or_else(|| "No model configured".to_string());
+        let menu_open = self.open_model_menu == Some(id);
+        let model_choices = self.model_choices.clone();
 
         div()
             .id(("column", ix))
@@ -1135,6 +1272,120 @@ impl AppView {
                             .child("✕"),
                     ),
             )
+            .child(
+                div()
+                    .id(("model-selector", ix))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .py_1()
+                    .bg(color(PANEL_BG))
+                    .border_b_1()
+                    .border_color(color(BORDER))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.toggle_model_menu(id, cx);
+                    }))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_xs()
+                            .text_color(color(MUTED))
+                            .child("model"),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .text_xs()
+                            .text_ellipsis()
+                            .text_color(color(if current_model.is_some() { TEXT } else { ERROR }))
+                            .child(model_label),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_xs()
+                            .text_color(color(MUTED))
+                            .child(if menu_open { "▴" } else { "▾" }),
+                    ),
+            )
+            .when(menu_open, |this| {
+                this.child(
+                    div()
+                        .id(("model-menu", ix))
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .max_h(px(220.))
+                        .overflow_y_scroll()
+                        .p_2()
+                        .bg(color(INPUT_BG))
+                        .border_b_1()
+                        .border_color(color(BORDER))
+                        .when(model_choices.is_empty(), |this| {
+                            this.child(
+                                div()
+                                    .px_2()
+                                    .py_1()
+                                    .text_xs()
+                                    .text_color(color(MUTED))
+                                    .child("No models configured"),
+                            )
+                        })
+                        .children(model_choices.iter().enumerate().map(|(mi, choice)| {
+                            let provider_id = choice.provider_id.clone();
+                            let model = choice.model.clone();
+                            let is_current = current_model.as_ref().is_some_and(|current| {
+                                current.provider_id == choice.provider_id
+                                    && current.model == choice.model
+                            });
+                            div()
+                                .id(("model-option", mi))
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .px_2()
+                                .py_1()
+                                .rounded_md()
+                                .cursor_pointer()
+                                .when(is_current, |style| style.bg(color(SELECTED_BG)))
+                                .hover(|style| style.bg(color(HOVER_BG)))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.select_model(id, &provider_id, &model, cx);
+                                }))
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .text_xs()
+                                        .text_color(color(if is_current { ACCENT } else { MUTED }))
+                                        .child(if is_current { "●" } else { "○" }),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_1()
+                                        .min_w(px(0.))
+                                        .flex_col()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(color(TEXT))
+                                                .text_ellipsis()
+                                                .child(choice.label()),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(color(MUTED))
+                                                .text_ellipsis()
+                                                .child(choice.sublabel()),
+                                        ),
+                                )
+                        })),
+                )
+            })
             .child(
                 div()
                     .id(("messages", ix))
@@ -1286,7 +1537,7 @@ impl AppView {
                         div()
                             .min_w(px(0.))
                             .text_ellipsis()
-                            .child(self.resolved.working_dir.display().to_string()),
+                            .child(self.working_dir.display().to_string()),
                     ),
             )
             .into_any_element()

@@ -13,6 +13,8 @@ const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS sessions (
     id TEXT PRIMARY KEY NOT NULL,
     title TEXT,
+    provider_id TEXT,
+    model TEXT,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
 );
@@ -34,6 +36,8 @@ CREATE INDEX IF NOT EXISTS idx_messages_session_position
 pub struct Session {
     pub id: Uuid,
     pub title: Option<String>,
+    pub provider_id: Option<String>,
+    pub model: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -58,6 +62,7 @@ impl SessionStore {
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         let _ = conn.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()));
         conn.execute_batch(SCHEMA)?;
+        ensure_session_model_columns(&conn)?;
         Ok(Self { conn })
     }
 
@@ -65,15 +70,19 @@ impl SessionStore {
         let session = Session {
             id: Uuid::new_v4(),
             title: title.map(str::to_string),
+            provider_id: None,
+            model: None,
             created_at: now_unix(),
             updated_at: now_unix(),
         };
         self.conn.execute(
-            "INSERT INTO sessions (id, title, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4)",
+            "INSERT INTO sessions (id, title, provider_id, model, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![
                 session.id.to_string(),
                 session.title,
+                session.provider_id,
+                session.model,
                 session.created_at,
                 session.updated_at
             ],
@@ -84,7 +93,7 @@ impl SessionStore {
     pub fn get_session(&self, id: Uuid) -> Result<Option<Session>, Error> {
         self.conn
             .query_row(
-                "SELECT id, title, created_at, updated_at
+                "SELECT id, title, provider_id, model, created_at, updated_at
                  FROM sessions WHERE id = ?1",
                 params![id.to_string()],
                 row_to_session,
@@ -95,7 +104,7 @@ impl SessionStore {
 
     pub fn list_sessions(&self) -> Result<Vec<Session>, Error> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, title, created_at, updated_at
+            "SELECT id, title, provider_id, model, created_at, updated_at
              FROM sessions
              ORDER BY updated_at DESC, created_at DESC",
         )?;
@@ -111,6 +120,19 @@ impl SessionStore {
         let updated = self.conn.execute(
             "UPDATE sessions SET title = ?1, updated_at = ?2 WHERE id = ?3",
             params![title, now_unix(), id.to_string()],
+        )?;
+        Ok(updated > 0)
+    }
+
+    pub fn set_session_model(
+        &mut self,
+        id: Uuid,
+        provider_id: Option<&str>,
+        model: Option<&str>,
+    ) -> Result<bool, Error> {
+        let updated = self.conn.execute(
+            "UPDATE sessions SET provider_id = ?1, model = ?2 WHERE id = ?3",
+            params![provider_id, model, id.to_string()],
         )?;
         Ok(updated > 0)
     }
@@ -240,9 +262,25 @@ fn row_to_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
     Ok(Session {
         id,
         title: row.get(1)?,
-        created_at: row.get(2)?,
-        updated_at: row.get(3)?,
+        provider_id: row.get(2)?,
+        model: row.get(3)?,
+        created_at: row.get(4)?,
+        updated_at: row.get(5)?,
     })
+}
+
+fn ensure_session_model_columns(conn: &Connection) -> Result<(), Error> {
+    let mut stmt = conn.prepare("PRAGMA table_info(sessions)")?;
+    let columns: Vec<String> = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if !columns.iter().any(|column| column == "provider_id") {
+        conn.execute("ALTER TABLE sessions ADD COLUMN provider_id TEXT", [])?;
+    }
+    if !columns.iter().any(|column| column == "model") {
+        conn.execute("ALTER TABLE sessions ADD COLUMN model TEXT", [])?;
+    }
+    Ok(())
 }
 
 fn now_unix() -> i64 {
@@ -302,6 +340,50 @@ mod tests {
         assert!(store.delete_session(session.id).unwrap());
         assert!(store.get_session(session.id).unwrap().is_none());
         assert!(!store.delete_session(session.id).unwrap());
+    }
+
+    #[test]
+    fn stores_session_model() {
+        let mut store = store();
+        let session = store.create_session(None).unwrap();
+
+        assert!(
+            store
+                .set_session_model(
+                    session.id,
+                    Some("openrouter"),
+                    Some("anthropic/claude-sonnet-4")
+                )
+                .unwrap()
+        );
+        let loaded = store.get_session(session.id).unwrap().unwrap();
+        assert_eq!(loaded.provider_id.as_deref(), Some("openrouter"));
+        assert_eq!(loaded.model.as_deref(), Some("anthropic/claude-sonnet-4"));
+    }
+
+    #[test]
+    fn migrates_sessions_without_model_columns() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE sessions (
+                id TEXT PRIMARY KEY NOT NULL,
+                title TEXT,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );",
+        )
+        .unwrap();
+        let store = SessionStore::from_connection(conn).unwrap();
+        let columns: Vec<String> = store
+            .conn
+            .prepare("PRAGMA table_info(sessions)")
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(1))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert!(columns.iter().any(|column| column == "provider_id"));
+        assert!(columns.iter().any(|column| column == "model"));
     }
 
     #[test]
