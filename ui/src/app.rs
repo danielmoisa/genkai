@@ -1,4 +1,8 @@
-use std::{collections::HashMap, path::PathBuf, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    time::Duration,
+};
 
 use cli::{
     config::{ResolvedConfig, open_store, resolve_db_path},
@@ -36,6 +40,8 @@ pub struct AppView {
     db_path: PathBuf,
     store: SessionStore,
     sessions: Vec<Session>,
+    columns: Vec<Uuid>,
+    known_sessions: HashSet<Uuid>,
     selected: Option<Uuid>,
     messages: HashMap<Uuid, Vec<ChatMessage>>,
     prompts: HashMap<Uuid, String>,
@@ -65,6 +71,8 @@ impl AppView {
             db_path,
             store,
             sessions: Vec::new(),
+            columns: Vec::new(),
+            known_sessions: HashSet::new(),
             selected: None,
             messages: HashMap::new(),
             prompts: HashMap::new(),
@@ -84,7 +92,11 @@ impl AppView {
         for id in session_ids {
             app.ensure_session_state(id, cx);
         }
-        if let Some(first) = app.sessions.first() {
+        if let Some(first) = app
+            .columns
+            .first()
+            .and_then(|id| app.sessions.iter().find(|session| session.id == *id))
+        {
             app.selected = Some(first.id);
             app.rename = first.title.clone().unwrap_or_default();
         }
@@ -103,6 +115,13 @@ impl AppView {
                 sessions.sort_by_key(|session| {
                     previous.get(&session.id).copied().unwrap_or(usize::MAX)
                 });
+                for session in &sessions {
+                    if self.known_sessions.insert(session.id) {
+                        self.columns.push(session.id);
+                    }
+                }
+                self.columns
+                    .retain(|id| sessions.iter().any(|session| session.id == *id));
                 self.sessions = sessions;
                 if let Some(id) = self.selected
                     && !self.sessions.iter().any(|session| session.id == id)
@@ -151,6 +170,9 @@ impl AppView {
     }
 
     fn select_session(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.columns.contains(&id) {
+            self.columns.push(id);
+        }
         self.ensure_session_state(id, cx);
         self.selected = Some(id);
         self.rename = self
@@ -164,10 +186,60 @@ impl AppView {
         if let Some(scroll) = self.scrolls.get(&id) {
             scroll.scroll_to_bottom();
         }
-        if let Some(ix) = self.sessions.iter().position(|session| session.id == id) {
+        if let Some(ix) = self.columns.iter().position(|column| *column == id) {
             self.columns_scroll.scroll_to_item(ix);
         }
         self.focus_session_prompt(id, window, cx);
+        cx.notify();
+    }
+
+    fn close_column(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        if self.running.contains_key(&id) {
+            self.set_status("cannot close a running agent".to_string());
+            cx.notify();
+            return;
+        }
+        let Some(pos) = self.columns.iter().position(|column| *column == id) else {
+            return;
+        };
+        self.columns.retain(|column| *column != id);
+        if self.selected == Some(id) {
+            let next = self
+                .columns
+                .get(pos)
+                .or_else(|| self.columns.last())
+                .copied();
+            self.selected = next;
+            self.status = None;
+            match next {
+                Some(next) => {
+                    self.ensure_session_state(next, cx);
+                    self.rename = self
+                        .sessions
+                        .iter()
+                        .find(|session| session.id == next)
+                        .and_then(|session| session.title.clone())
+                        .unwrap_or_default();
+                    self.reload_messages_for(next);
+                    self.focus_session_prompt(next, window, cx);
+                }
+                None => {
+                    self.rename.clear();
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn move_column(&mut self, id: Uuid, delta: isize, cx: &mut Context<Self>) {
+        let Some(pos) = self.columns.iter().position(|column| *column == id) else {
+            return;
+        };
+        let target = pos as isize + delta;
+        if target < 0 || target as usize >= self.columns.len() {
+            return;
+        }
+        self.columns.swap(pos, target as usize);
         cx.notify();
     }
 
@@ -180,11 +252,7 @@ impl AppView {
                 self.errors.remove(&session.id);
                 self.refresh_sessions();
                 self.ensure_session_state(session.id, cx);
-                if let Some(ix) = self
-                    .sessions
-                    .iter()
-                    .position(|candidate| candidate.id == session.id)
-                {
+                if let Some(ix) = self.columns.iter().position(|column| *column == session.id) {
                     self.columns_scroll.scroll_to_item(ix);
                 }
                 self.focus_session_prompt(session.id, window, cx);
@@ -210,10 +278,12 @@ impl AppView {
                 self.prompt_focuses.remove(&id);
                 self.scrolls.remove(&id);
                 self.errors.remove(&id);
+                self.columns.retain(|column| *column != id);
+                self.known_sessions.remove(&id);
                 self.rename.clear();
                 self.status = None;
                 self.refresh_sessions();
-                self.selected = self.sessions.first().map(|session| session.id);
+                self.selected = self.columns.first().copied();
                 if let Some(next) = self.selected {
                     self.ensure_session_state(next, cx);
                     self.rename = self
@@ -821,7 +891,16 @@ impl AppView {
     }
 
     fn render_workspace(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let sessions = self.sessions.clone();
+        let sessions: Vec<Session> = self
+            .columns
+            .iter()
+            .filter_map(|id| {
+                self.sessions
+                    .iter()
+                    .find(|session| session.id == *id)
+                    .cloned()
+            })
+            .collect();
 
         div()
             .id("workspace")
@@ -846,13 +925,13 @@ impl AppView {
                             div()
                                 .text_sm()
                                 .text_color(color(TEXT))
-                                .child("No agent sessions yet"),
+                                .child("No open agents"),
                         )
                         .child(
                             div()
                                 .text_xs()
                                 .text_color(color(MUTED))
-                                .child("Each session runs as its own agent column."),
+                                .child("Open a session from the sidebar or start a new agent."),
                         )
                         .child(
                             div()
@@ -943,16 +1022,12 @@ impl AppView {
                     .id(("column-header", ix))
                     .flex()
                     .items_center()
-                    .gap_2()
-                    .px_4()
+                    .gap_1()
+                    .px_3()
                     .py_2()
                     .bg(color(PANEL_BG))
                     .border_b_1()
                     .border_color(color(BORDER))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.select_session(id, window, cx);
-                    }))
                     .child(
                         div()
                             .text_xs()
@@ -961,23 +1036,39 @@ impl AppView {
                     )
                     .child(
                         div()
-                            .px_2()
-                            .py_1()
-                            .rounded_md()
-                            .bg(color(SELECTED_BG))
-                            .text_sm()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(color(TEXT))
-                            .text_ellipsis()
-                            .child(title),
+                            .id(("column-title", ix))
+                            .flex()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .items_center()
+                            .gap_2()
+                            .px_1()
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.select_session(id, window, cx);
+                            }))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .px_2()
+                                    .py_1()
+                                    .rounded_md()
+                                    .bg(color(SELECTED_BG))
+                                    .text_sm()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(color(TEXT))
+                                    .text_ellipsis()
+                                    .child(title),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_xs()
+                                    .text_color(color(MUTED))
+                                    .child(format!("· {short_id}")),
+                            ),
                     )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(color(MUTED))
-                            .child(format!("· {short_id}")),
-                    )
-                    .child(div().flex_1())
                     .child(
                         div()
                             .px_2()
@@ -988,6 +1079,60 @@ impl AppView {
                             .text_xs()
                             .text_color(color(marker_color))
                             .child(state),
+                    )
+                    .child(
+                        div()
+                            .id(("move-left", ix))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .w(px(22.))
+                            .h(px(22.))
+                            .rounded_md()
+                            .text_xs()
+                            .text_color(color(MUTED))
+                            .cursor_pointer()
+                            .hover(|style| style.bg(color(SELECTED_BG)).text_color(color(TEXT)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.move_column(id, -1, cx);
+                            }))
+                            .child("‹"),
+                    )
+                    .child(
+                        div()
+                            .id(("move-right", ix))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .w(px(22.))
+                            .h(px(22.))
+                            .rounded_md()
+                            .text_xs()
+                            .text_color(color(MUTED))
+                            .cursor_pointer()
+                            .hover(|style| style.bg(color(SELECTED_BG)).text_color(color(TEXT)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.move_column(id, 1, cx);
+                            }))
+                            .child("›"),
+                    )
+                    .child(
+                        div()
+                            .id(("close-column", ix))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .w(px(22.))
+                            .h(px(22.))
+                            .rounded_md()
+                            .text_xs()
+                            .text_color(color(MUTED))
+                            .cursor_pointer()
+                            .hover(|style| style.bg(color("#4a2a1e")).text_color(color(ERROR)))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.close_column(id, window, cx);
+                            }))
+                            .child("✕"),
                     ),
             )
             .child(
