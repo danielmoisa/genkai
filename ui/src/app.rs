@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::{collections::HashMap, path::PathBuf, time::Duration};
 
 use cli::{
     config::{ResolvedConfig, open_store, resolve_db_path},
@@ -37,15 +37,18 @@ pub struct AppView {
     store: SessionStore,
     sessions: Vec<Session>,
     selected: Option<Uuid>,
-    messages: Vec<ChatMessage>,
-    prompt: String,
+    messages: HashMap<Uuid, Vec<ChatMessage>>,
+    prompts: HashMap<Uuid, String>,
+    prompt_focuses: HashMap<Uuid, FocusHandle>,
+    scrolls: HashMap<Uuid, ScrollHandle>,
     rename: String,
-    busy: bool,
+    running: HashMap<Uuid, Task<()>>,
+    errors: HashMap<Uuid, String>,
     status: Option<String>,
     pub prompt_focus: FocusHandle,
     rename_focus: FocusHandle,
-    messages_scroll: ScrollHandle,
-    task: Option<Task<()>>,
+    columns_scroll: ScrollHandle,
+    refresh_task: Option<Task<()>>,
 }
 
 impl AppView {
@@ -63,29 +66,48 @@ impl AppView {
             store,
             sessions: Vec::new(),
             selected: None,
-            messages: Vec::new(),
-            prompt: String::new(),
+            messages: HashMap::new(),
+            prompts: HashMap::new(),
+            prompt_focuses: HashMap::new(),
+            scrolls: HashMap::new(),
             rename: String::new(),
-            busy: false,
+            running: HashMap::new(),
+            errors: HashMap::new(),
             status: None,
             prompt_focus: cx.focus_handle(),
             rename_focus: cx.focus_handle(),
-            messages_scroll: ScrollHandle::new(),
-            task: None,
+            columns_scroll: ScrollHandle::new(),
+            refresh_task: None,
         };
         app.refresh_sessions();
+        let session_ids: Vec<Uuid> = app.sessions.iter().map(|session| session.id).collect();
+        for id in session_ids {
+            app.ensure_session_state(id, cx);
+        }
+        if let Some(first) = app.sessions.first() {
+            app.selected = Some(first.id);
+            app.rename = first.title.clone().unwrap_or_default();
+        }
         Ok(app)
     }
 
     fn refresh_sessions(&mut self) {
         match self.store.list_sessions() {
-            Ok(sessions) => {
+            Ok(mut sessions) => {
+                let previous: HashMap<Uuid, usize> = self
+                    .sessions
+                    .iter()
+                    .enumerate()
+                    .map(|(ix, session)| (session.id, ix))
+                    .collect();
+                sessions.sort_by_key(|session| {
+                    previous.get(&session.id).copied().unwrap_or(usize::MAX)
+                });
                 self.sessions = sessions;
                 if let Some(id) = self.selected
                     && !self.sessions.iter().any(|session| session.id == id)
                 {
                     self.selected = None;
-                    self.messages.clear();
                     self.rename.clear();
                 }
             }
@@ -93,13 +115,27 @@ impl AppView {
         }
     }
 
-    fn reload_messages(&mut self) {
-        let Some(id) = self.selected else {
-            self.messages.clear();
-            return;
-        };
+    fn ensure_session_state(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        self.prompts.entry(id).or_default();
+        self.scrolls.entry(id).or_insert_with(ScrollHandle::new);
+        if !self.prompt_focuses.contains_key(&id) {
+            let handle = if self.prompt_focuses.is_empty() {
+                self.prompt_focus.clone()
+            } else {
+                cx.focus_handle()
+            };
+            self.prompt_focuses.insert(id, handle);
+        }
+        if !self.messages.contains_key(&id) {
+            self.reload_messages_for(id);
+        }
+    }
+
+    fn reload_messages_for(&mut self, id: Uuid) {
         match self.store.load_messages(id) {
-            Ok(messages) => self.messages = messages,
+            Ok(messages) => {
+                self.messages.insert(id, messages);
+            }
             Err(err) => self.set_status(format!("failed to load messages: {err}")),
         }
     }
@@ -108,10 +144,14 @@ impl AppView {
         self.status = Some(message);
     }
 
-    fn select_session(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy {
-            return;
+    fn focus_session_prompt(&self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(handle) = self.prompt_focuses.get(&id).cloned() {
+            window.focus(&handle, cx);
         }
+    }
+
+    fn select_session(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        self.ensure_session_state(id, cx);
         self.selected = Some(id);
         self.rename = self
             .sessions
@@ -120,40 +160,71 @@ impl AppView {
             .and_then(|session| session.title.clone())
             .unwrap_or_default();
         self.status = None;
-        self.reload_messages();
-        self.messages_scroll.scroll_to_bottom();
-        window.focus(&self.prompt_focus, cx);
+        self.reload_messages_for(id);
+        if let Some(scroll) = self.scrolls.get(&id) {
+            scroll.scroll_to_bottom();
+        }
+        if let Some(ix) = self.sessions.iter().position(|session| session.id == id) {
+            self.columns_scroll.scroll_to_item(ix);
+        }
+        self.focus_session_prompt(id, window, cx);
         cx.notify();
     }
 
     fn new_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy {
-            return;
+        match self.store.create_session(None) {
+            Ok(session) => {
+                self.selected = Some(session.id);
+                self.rename.clear();
+                self.status = None;
+                self.errors.remove(&session.id);
+                self.refresh_sessions();
+                self.ensure_session_state(session.id, cx);
+                if let Some(ix) = self
+                    .sessions
+                    .iter()
+                    .position(|candidate| candidate.id == session.id)
+                {
+                    self.columns_scroll.scroll_to_item(ix);
+                }
+                self.focus_session_prompt(session.id, window, cx);
+            }
+            Err(err) => self.set_status(format!("failed to create session: {err}")),
         }
-        self.selected = None;
-        self.messages.clear();
-        self.rename.clear();
-        self.prompt.clear();
-        self.status = None;
-        window.focus(&self.prompt_focus, cx);
         cx.notify();
     }
 
     fn delete_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy {
-            return;
-        }
         let Some(id) = self.selected else {
             return;
         };
+        if self.running.contains_key(&id) {
+            self.set_status("cannot delete a running session".to_string());
+            cx.notify();
+            return;
+        }
         match self.store.delete_session(id) {
             Ok(_) => {
-                self.selected = None;
-                self.messages.clear();
+                self.messages.remove(&id);
+                self.prompts.remove(&id);
+                self.prompt_focuses.remove(&id);
+                self.scrolls.remove(&id);
+                self.errors.remove(&id);
                 self.rename.clear();
                 self.status = None;
                 self.refresh_sessions();
-                window.focus(&self.prompt_focus, cx);
+                self.selected = self.sessions.first().map(|session| session.id);
+                if let Some(next) = self.selected {
+                    self.ensure_session_state(next, cx);
+                    self.rename = self
+                        .sessions
+                        .iter()
+                        .find(|session| session.id == next)
+                        .and_then(|session| session.title.clone())
+                        .unwrap_or_default();
+                    self.columns_scroll.scroll_to_item(0);
+                    self.focus_session_prompt(next, window, cx);
+                }
             }
             Err(err) => self.set_status(format!("failed to delete session: {err}")),
         }
@@ -161,9 +232,6 @@ impl AppView {
     }
 
     fn rename_selected(&mut self, cx: &mut Context<Self>) {
-        if self.busy {
-            return;
-        }
         let Some(id) = self.selected else {
             return;
         };
@@ -184,46 +252,49 @@ impl AppView {
         cx.notify();
     }
 
-    fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy {
+    fn send_session(&mut self, session_id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        if self.running.contains_key(&session_id) {
+            self.errors
+                .insert(session_id, "this agent is already running".to_string());
+            cx.notify();
             return;
         }
-        let prompt = self.prompt.trim().to_string();
+        let prompt = self
+            .prompts
+            .get(&session_id)
+            .map(|value| value.trim().to_string())
+            .unwrap_or_default();
         if prompt.is_empty() {
             return;
         }
 
-        let session_id = match self.selected {
-            Some(id) => id,
-            None => {
-                let title = title_from_prompt(&prompt);
-                match self.store.create_session(title.as_deref()) {
-                    Ok(session) => {
-                        self.selected = Some(session.id);
-                        session.id
-                    }
-                    Err(err) => {
-                        self.set_status(format!("failed to create session: {err}"));
-                        cx.notify();
-                        return;
-                    }
-                }
-            }
-        };
-
-        self.prompt.clear();
-        self.rename = self
+        self.prompts.insert(session_id, String::new());
+        let title = self
             .sessions
             .iter()
             .find(|session| session.id == session_id)
-            .and_then(|session| session.title.clone())
-            .or_else(|| title_from_prompt(&prompt))
-            .unwrap_or_default();
-        self.status = None;
-        self.busy = true;
+            .and_then(|session| session.title.clone());
+        if title.is_none() {
+            let generated = title_from_prompt(&prompt);
+            let _ = self.store.rename_session(session_id, generated.as_deref());
+        }
+        if self.selected == Some(session_id) {
+            self.rename = self
+                .sessions
+                .iter()
+                .find(|session| session.id == session_id)
+                .and_then(|session| session.title.clone())
+                .or_else(|| title_from_prompt(&prompt))
+                .unwrap_or_default();
+        }
+        self.errors.remove(&session_id);
         self.refresh_sessions();
-        self.reload_messages();
-        self.messages_scroll.scroll_to_bottom();
+        self.ensure_session_state(session_id, cx);
+        self.reload_messages_for(session_id);
+        if let Some(scroll) = self.scrolls.get(&session_id) {
+            scroll.scroll_to_bottom();
+        }
+        self.ensure_refresh_loop(window, cx);
 
         let api_key = self.resolved.api_key.clone();
         let base_url = self.resolved.base_url.clone();
@@ -232,7 +303,7 @@ impl AppView {
         let project = self.resolved.project.clone();
         let db_path = self.db_path.clone();
 
-        self.task = Some(cx.spawn_in(window, async move |this, cx| {
+        let task = cx.spawn_in(window, async move |this, cx| {
             let outcome = cx
                 .background_spawn(async move {
                     run_turn(
@@ -248,24 +319,80 @@ impl AppView {
                 })
                 .await;
 
-            this.update_in(cx, |app, window, cx| {
-                app.busy = false;
-                app.task = None;
-                app.status = outcome.err();
+            this.update_in(cx, |app, _window, cx| {
+                app.running.remove(&session_id);
                 app.refresh_sessions();
-                app.reload_messages();
-                app.messages_scroll.scroll_to_bottom();
-                window.focus(&app.prompt_focus, cx);
+                match outcome {
+                    Ok(_) => {
+                        app.errors.remove(&session_id);
+                    }
+                    Err(err) => {
+                        app.errors.insert(session_id, err);
+                    }
+                }
+                app.reload_messages_for(session_id);
+                if let Some(scroll) = app.scrolls.get(&session_id) {
+                    scroll.scroll_to_bottom();
+                }
                 cx.notify();
             })
             .ok();
-        }));
-
+        });
+        self.running.insert(session_id, task);
         cx.notify();
     }
 
-    fn focus_prompt(&mut self, _: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.prompt_focus, cx);
+    fn ensure_refresh_loop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.refresh_task.is_some() {
+            return;
+        }
+        self.refresh_task = Some(cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(350))
+                    .await;
+                let alive = this
+                    .update_in(cx, |app, _window, cx| {
+                        if app.running.is_empty() {
+                            app.refresh_task = None;
+                            return false;
+                        }
+                        app.refresh_sessions();
+                        let running_ids: Vec<Uuid> = app.running.keys().copied().collect();
+                        for id in running_ids {
+                            app.reload_messages_for(id);
+                            if let Some(scroll) = app.scrolls.get(&id) {
+                                scroll.scroll_to_bottom();
+                            }
+                        }
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+                if !alive {
+                    break;
+                }
+            }
+        }));
+    }
+
+    fn focus_prompt_for(
+        &mut self,
+        id: Uuid,
+        _: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.selected = Some(id);
+        self.rename = self
+            .sessions
+            .iter()
+            .find(|session| session.id == id)
+            .and_then(|session| session.title.clone())
+            .unwrap_or_default();
+        self.status = None;
+        self.ensure_session_state(id, cx);
+        self.focus_session_prompt(id, window, cx);
         cx.notify();
     }
 
@@ -274,10 +401,16 @@ impl AppView {
         cx.notify();
     }
 
-    fn on_prompt_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn on_prompt_key_for(
+        &mut self,
+        id: Uuid,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let keystroke = &event.keystroke;
         if should_submit(&keystroke.key, keystroke.modifiers.shift) {
-            self.send(window, cx);
+            self.send_session(id, window, cx);
             return;
         }
         if is_paste_shortcut(
@@ -286,18 +419,18 @@ impl AppView {
             keystroke.modifiers.platform,
         ) {
             if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                self.prompt.push_str(&text);
+                self.prompts.entry(id).or_default().push_str(&text);
             }
             cx.notify();
             return;
         }
         if keystroke.key == "enter" {
-            self.prompt.push('\n');
+            self.prompts.entry(id).or_default().push('\n');
             cx.notify();
             return;
         }
         if keystroke.key == "backspace" {
-            backspace(&mut self.prompt);
+            backspace(self.prompts.entry(id).or_default());
             cx.notify();
             return;
         }
@@ -305,7 +438,7 @@ impl AppView {
             return;
         }
         if let Some(text) = keystroke.key_char.as_deref() {
-            insert_char(&mut self.prompt, text);
+            insert_char(self.prompts.entry(id).or_default(), text);
             cx.notify();
         }
     }
@@ -314,7 +447,9 @@ impl AppView {
         let keystroke = &event.keystroke;
         if should_submit(&keystroke.key, keystroke.modifiers.shift) {
             self.rename_selected(cx);
-            window.focus(&self.prompt_focus, cx);
+            if let Some(id) = self.selected {
+                self.focus_session_prompt(id, window, cx);
+            }
             return;
         }
         if is_paste_shortcut(
@@ -386,12 +521,7 @@ impl AppView {
                             .text_color(color(ACCENT))
                             .child("GENKAI"),
                     )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(color(MUTED))
-                            .child("·"),
-                    )
+                    .child(div().text_xs().text_color(color(MUTED)).child("·"))
                     .child(
                         div()
                             .text_xs()
@@ -418,6 +548,9 @@ impl AppView {
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let selected = self.selected;
         let sessions = self.sessions.clone();
+        let running: Vec<Uuid> = self.running.keys().copied().collect();
+        let errored: Vec<Uuid> = self.errors.keys().copied().collect();
+        let running_count = running.len();
 
         div()
             .flex()
@@ -483,7 +616,11 @@ impl AppView {
                             .border_color(color(BORDER))
                             .child("Project"),
                     )
-                    .child(div().child(format!("{} sessions", sessions.len()))),
+                    .child(div().child(if running_count > 0 {
+                        format!("{} sessions · {running_count} running", sessions.len())
+                    } else {
+                        format!("{} sessions", sessions.len())
+                    })),
             )
             .child(
                 div()
@@ -505,6 +642,15 @@ impl AppView {
                     .children(sessions.iter().enumerate().map(|(ix, session)| {
                         let id = session.id;
                         let is_selected = selected == Some(id);
+                        let is_running = running.contains(&id);
+                        let has_error = errored.contains(&id);
+                        let marker_color = if is_running || is_selected {
+                            ACCENT
+                        } else if has_error {
+                            ERROR
+                        } else {
+                            MUTED
+                        };
                         let title = session
                             .title
                             .clone()
@@ -529,8 +675,8 @@ impl AppView {
                             .child(
                                 div()
                                     .text_xs()
-                                    .text_color(color(if is_selected { ACCENT } else { MUTED }))
-                                    .child("◆"),
+                                    .text_color(color(marker_color))
+                                    .child(if is_running { "●" } else { "◆" }),
                             )
                             .child(
                                 div()
@@ -543,18 +689,112 @@ impl AppView {
                                         div()
                                             .text_sm()
                                             .text_ellipsis()
-                                            .text_color(color(if is_selected { TEXT } else { MUTED }))
+                                            .text_color(color(if is_selected {
+                                                TEXT
+                                            } else {
+                                                MUTED
+                                            }))
                                             .child(title),
                                     )
                                     .child(
                                         div()
                                             .text_xs()
-                                            .text_color(color(MUTED))
-                                            .child(short_id.to_string()),
+                                            .text_color(color(if has_error {
+                                                ERROR
+                                            } else {
+                                                MUTED
+                                            }))
+                                            .child(if is_running {
+                                                format!("{short_id} · running")
+                                            } else if has_error {
+                                                format!("{short_id} · failed")
+                                            } else {
+                                                short_id.to_string()
+                                            }),
                                     ),
                             )
                     })),
             )
+            .when(self.selected.is_some(), |this| {
+                this.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .pt_2()
+                        .border_t_1()
+                        .border_color(color(BORDER))
+                        .child(
+                            div()
+                                .id("rename-input")
+                                .px_2()
+                                .py_1()
+                                .rounded_md()
+                                .bg(color(INPUT_BG))
+                                .border_1()
+                                .border_color(color(BORDER))
+                                .text_xs()
+                                .cursor(CursorStyle::IBeam)
+                                .track_focus(&self.rename_focus)
+                                .on_mouse_down(MouseButton::Left, cx.listener(Self::focus_rename))
+                                .on_key_down(cx.listener(Self::on_rename_key))
+                                .child(if self.rename.is_empty() {
+                                    div().text_color(color(MUTED)).child("Rename...")
+                                } else {
+                                    div().text_color(color(TEXT)).child(self.rename.clone())
+                                }),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .id("rename-session")
+                                        .px_2()
+                                        .py_1()
+                                        .rounded_md()
+                                        .bg(color(SELECTED_BG))
+                                        .text_color(color(TEXT))
+                                        .text_xs()
+                                        .cursor_pointer()
+                                        .hover(|style| style.bg(color(HOVER_BG)))
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| this.rename_selected(cx)),
+                                        )
+                                        .child("Rename"),
+                                )
+                                .child(
+                                    div()
+                                        .id("delete-session")
+                                        .px_2()
+                                        .py_1()
+                                        .rounded_md()
+                                        .text_color(color(ERROR))
+                                        .text_xs()
+                                        .cursor_pointer()
+                                        .hover(|style| style.bg(color("#4a2a1e")))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.delete_selected(window, cx)
+                                        }))
+                                        .child("Delete"),
+                                ),
+                        ),
+                )
+            })
+            .when_some(self.status.clone(), |this, status| {
+                this.child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .bg(color("#4a2a1e"))
+                        .text_color(color(ERROR))
+                        .text_xs()
+                        .child(status),
+                )
+            })
             .child(
                 div()
                     .flex()
@@ -567,6 +807,7 @@ impl AppView {
                         div()
                             .text_xs()
                             .text_color(color(MUTED))
+                            .text_ellipsis()
                             .child(self.resolved.base_url.clone()),
                     )
                     .child(
@@ -579,165 +820,243 @@ impl AppView {
             )
     }
 
-    fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let selected = self.selected;
-        let title = selected
-            .and_then(|id| self.sessions.iter().find(|session| session.id == id))
-            .and_then(|session| session.title.clone())
-            .unwrap_or_else(|| "New chat".to_string());
+    fn render_workspace(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let sessions = self.sessions.clone();
 
         div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .px_4()
-            .py_2()
-            .border_b_1()
-            .border_color(color(BORDER))
-            .bg(color(PANEL_BG))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .px_2()
-                                    .py_1()
-                                    .rounded_md()
-                                    .bg(color(SELECTED_BG))
-                                    .text_sm()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(color(TEXT))
-                                    .text_ellipsis()
-                                    .child(title),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(color(MUTED))
-                                    .child(match selected {
-                                        Some(id) => format!("· {id}"),
-                                        None => "· prompt starts a session".to_string(),
-                                    }),
-                            ),
-                    ),
-            )
-            .when(selected.is_some(), |this| {
-                this.child(
-                    div()
-                        .id("rename-input")
-                        .w(gpui::px(200.))
-                        .min_w(px(0.))
-                        .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .bg(color(INPUT_BG))
-                        .border_1()
-                        .border_color(color(BORDER))
-                        .text_sm()
-                        .cursor(CursorStyle::IBeam)
-                        .track_focus(&self.rename_focus)
-                        .on_mouse_down(MouseButton::Left, cx.listener(Self::focus_rename))
-                        .on_key_down(cx.listener(Self::on_rename_key))
-                        .child(if self.rename.is_empty() {
-                            div().text_color(color(MUTED)).child("Rename...")
-                        } else {
-                            div().text_color(color(TEXT)).child(self.rename.clone())
-                        }),
-                )
-                .child(
-                    div()
-                        .id("rename-session")
-                        .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .bg(color(SELECTED_BG))
-                        .text_color(color(TEXT))
-                        .text_xs()
-                        .cursor_pointer()
-                        .hover(|style| style.bg(color(HOVER_BG)))
-                        .on_click(cx.listener(|this, _, _, cx| this.rename_selected(cx)))
-                        .child("Rename"),
-                )
-                .child(
-                    div()
-                        .id("delete-session")
-                        .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .text_color(color(ERROR))
-                        .text_xs()
-                        .cursor_pointer()
-                        .hover(|style| style.bg(color("#4a2a1e")))
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.delete_selected(window, cx)),
-                        )
-                        .child("Delete"),
-                )
-            })
-    }
-
-    fn render_messages(&self) -> impl IntoElement {
-        let items = self.messages.clone();
-
-        div()
-            .id("messages")
+            .id("workspace")
             .flex_1()
-            .min_h(px(0.))
-            .overflow_y_scroll()
-            .track_scroll(&self.messages_scroll)
+            .min_w(px(0.))
+            .h_full()
             .flex()
-            .flex_col()
-            .gap_4()
-            .p_5()
-            .when(items.is_empty(), |this| {
+            .flex_row()
+            .overflow_x_scroll()
+            .track_scroll(&self.columns_scroll)
+            .when(sessions.is_empty(), |this| {
                 this.child(
                     div()
                         .flex_1()
+                        .h_full()
                         .flex()
                         .flex_col()
                         .items_center()
                         .justify_center()
-                        .gap_2()
+                        .gap_3()
                         .child(
                             div()
                                 .text_sm()
                                 .text_color(color(TEXT))
-                                .child("Start a conversation with the agent"),
+                                .child("No agent sessions yet"),
                         )
                         .child(
                             div()
                                 .text_xs()
                                 .text_color(color(MUTED))
-                                .child("Prompts appear here as a running transcript."),
+                                .child("Each session runs as its own agent column."),
+                        )
+                        .child(
+                            div()
+                                .id("empty-new-session")
+                                .px_3()
+                                .py_2()
+                                .rounded_md()
+                                .bg(color(ACCENT))
+                                .text_color(color("#1a1714"))
+                                .text_xs()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .cursor_pointer()
+                                .hover(|style| style.bg(color("#e39a66")))
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.new_session(window, cx)),
+                                )
+                                .child("+ New agent"),
                         ),
                 )
             })
-            .children(visible_messages(&items).map(render_message_bubble))
+            .children(
+                sessions
+                    .iter()
+                    .enumerate()
+                    .map(|(ix, session)| self.render_session_column(ix, session, window, cx)),
+            )
     }
 
-    fn render_composer(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let focused = self.prompt_focus.is_focused(window);
+    fn render_session_column(
+        &self,
+        ix: usize,
+        session: &Session,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let id = session.id;
+        let is_selected = self.selected == Some(id);
+        let is_running = self.running.contains_key(&id);
+        let error = self.errors.get(&id).cloned();
+        let title = session
+            .title
+            .clone()
+            .unwrap_or_else(|| "New agent".to_string());
+        let short_id = id.to_string();
+        let short_id = short_id[..8.min(short_id.len())].to_string();
+        let messages = self.messages.get(&id).cloned().unwrap_or_default();
+        let prompt = self.prompts.get(&id).cloned().unwrap_or_default();
+        let focus = self
+            .prompt_focuses
+            .get(&id)
+            .cloned()
+            .unwrap_or_else(|| self.prompt_focus.clone());
+        let focused = focus.is_focused(window);
+        let scroll = self
+            .scrolls
+            .get(&id)
+            .cloned()
+            .unwrap_or_else(ScrollHandle::new);
+        let state = if is_running {
+            "running"
+        } else if error.is_some() {
+            "failed"
+        } else if is_selected {
+            "selected"
+        } else {
+            "idle"
+        };
+        let marker_color = if is_running || is_selected {
+            ACCENT
+        } else if error.is_some() {
+            ERROR
+        } else {
+            MUTED
+        };
 
+        div()
+            .id(("column", ix))
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w(px(340.))
+            .h_full()
+            .border_r_1()
+            .border_color(color(BORDER))
+            .when(is_selected, |this| this.bg(color("#26221f")))
+            .child(
+                div()
+                    .id(("column-header", ix))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_4()
+                    .py_2()
+                    .bg(color(PANEL_BG))
+                    .border_b_1()
+                    .border_color(color(BORDER))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.select_session(id, window, cx);
+                    }))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(color(marker_color))
+                            .child(if is_running { "●" } else { "◆" }),
+                    )
+                    .child(
+                        div()
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .bg(color(SELECTED_BG))
+                            .text_sm()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(color(TEXT))
+                            .text_ellipsis()
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(color(MUTED))
+                            .child(format!("· {short_id}")),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(color(marker_color))
+                            .text_xs()
+                            .text_color(color(marker_color))
+                            .child(state),
+                    ),
+            )
+            .child(
+                div()
+                    .id(("messages", ix))
+                    .flex_1()
+                    .min_h(px(0.))
+                    .overflow_y_scroll()
+                    .track_scroll(&scroll)
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .p_4()
+                    .when(messages.is_empty(), |this| {
+                        this.child(
+                            div()
+                                .flex_1()
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .justify_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(color(TEXT))
+                                        .child("Start a conversation with the agent"),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(color(MUTED))
+                                        .child("Prompts appear here as a running transcript."),
+                                ),
+                        )
+                    })
+                    .children(visible_messages(&messages).map(render_message_bubble)),
+            )
+            .child(
+                self.render_column_composer(
+                    ix, id, &prompt, &focus, focused, error, is_running, cx,
+                ),
+            )
+            .into_any_element()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_column_composer(
+        &self,
+        ix: usize,
+        id: Uuid,
+        prompt: &str,
+        focus: &FocusHandle,
+        focused: bool,
+        error: Option<String>,
+        busy: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
         div()
             .flex()
             .flex_col()
             .gap_2()
-            .px_4()
+            .px_3()
             .pt_3()
             .pb_2()
             .border_t_1()
             .border_color(color(BORDER))
             .bg(color(PANEL_BG))
-            .when_some(self.status.clone(), |this, status| {
+            .when_some(error, |this, error| {
                 this.child(
                     div()
                         .px_3()
@@ -745,8 +1064,8 @@ impl AppView {
                         .rounded_md()
                         .bg(color("#4a2a1e"))
                         .text_color(color(ERROR))
-                        .text_sm()
-                        .child(status),
+                        .text_xs()
+                        .child(error),
                 )
             })
             .child(
@@ -762,42 +1081,51 @@ impl AppView {
                     .border_color(color(if focused { ACCENT } else { BORDER }))
                     .child(
                         div()
-                            .id("prompt-input")
+                            .id(("prompt-input", ix))
                             .flex_1()
                             .min_w(px(0.))
                             .min_h(px(24.))
-                            .max_h(px(200.))
+                            .max_h(px(160.))
                             .overflow_y_scroll()
                             .cursor(CursorStyle::IBeam)
-                            .track_focus(&self.prompt_focus)
-                            .on_mouse_down(MouseButton::Left, cx.listener(Self::focus_prompt))
-                            .on_key_down(cx.listener(Self::on_prompt_key))
-                            .child(if self.prompt.is_empty() {
+                            .track_focus(focus)
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, event, window, cx| {
+                                    this.focus_prompt_for(id, event, window, cx)
+                                }),
+                            )
+                            .on_key_down(cx.listener(move |this, event, window, cx| {
+                                this.on_prompt_key_for(id, event, window, cx)
+                            }))
+                            .child(if prompt.is_empty() {
                                 div()
                                     .text_color(color(MUTED))
-                                    .child("Send a prompt to the agent...")
+                                    .child("Send a prompt to this agent...")
                             } else {
                                 div().text_color(color(TEXT)).child(format!(
                                     "{}{}",
-                                    self.prompt,
+                                    prompt,
                                     if focused { "▌" } else { "" }
                                 ))
                             }),
                     )
                     .child(
                         div()
-                            .id("send-prompt")
+                            .id(("send-prompt", ix))
                             .px_3()
                             .py_1()
                             .rounded_md()
                             .flex_none()
-                            .bg(color(if self.busy { "#3a342d" } else { ACCENT }))
-                            .text_color(color(if self.busy { MUTED } else { "#1a1714" }))
+                            .bg(color(if busy { "#3a342d" } else { ACCENT }))
+                            .text_color(color(if busy { MUTED } else { "#1a1714" }))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_xs()
                             .cursor_pointer()
-                            .on_click(cx.listener(|this, _, window, cx| this.send(window, cx)))
-                            .child(if self.busy { "Running..." } else { "Send" }),
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.send_session(id, window, cx)
+                            }))
+                            .child(if busy { "Running..." } else { "Send" }),
                     ),
             )
             .child(
@@ -808,7 +1136,7 @@ impl AppView {
                     .gap_3()
                     .text_xs()
                     .text_color(color(MUTED))
-                    .child("Choose model · Accounts · Enter to send")
+                    .child("Enter to send · Shift+Enter newline")
                     .child(
                         div()
                             .min_w(px(0.))
@@ -816,100 +1144,7 @@ impl AppView {
                             .child(self.resolved.working_dir.display().to_string()),
                     ),
             )
-    }
-
-    fn render_context_panel(&self) -> impl IntoElement {
-        let info = |label: &'static str, value: String| {
-            div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(div().text_xs().text_color(color(MUTED)).child(label))
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(color(TEXT))
-                        .text_ellipsis()
-                        .child(value),
-                )
-        };
-
-        div()
-            .flex()
-            .flex_col()
-            .w(px(252.))
-            .h_full()
-            .flex_none()
-            .bg(color(SIDEBAR_BG))
-            .border_l_1()
-            .border_color(color(BORDER))
-            .rounded_br(px(WINDOW_RADIUS))
-            .p_4()
-            .gap_4()
-            .child(
-                div()
-                    .text_xs()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(color(ACCENT))
-                    .child("CONTEXT"),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(info(
-                        "Session",
-                        self.selected
-                            .map(|id| id.to_string())
-                            .unwrap_or_else(|| "New session".to_string()),
-                    ))
-                    .child(info("Messages", self.messages.len().to_string()))
-                    .child(info(
-                        "Model",
-                        self.resolved.model.clone(),
-                    ))
-                    .child(info(
-                        "Endpoint",
-                        self.resolved.base_url.clone(),
-                    ))
-                    .child(info(
-                        "Workspace",
-                        self.resolved.working_dir.display().to_string(),
-                    )),
-            )
-            .child(div().h(px(1.)).w_full().bg(color(BORDER)))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(color(MUTED))
-                            .child("SHORTCUTS"),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(color(MUTED))
-                            .child("Enter — send prompt"),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(color(MUTED))
-                            .child("Shift+Enter — newline"),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(color(MUTED))
-                            .child("Ctrl/Cmd+V — paste"),
-                    ),
-            )
+            .into_any_element()
     }
 }
 
@@ -934,18 +1169,7 @@ impl Render for AppView {
                     .flex()
                     .overflow_hidden()
                     .child(self.render_sidebar(cx))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .h_full()
-                            .flex()
-                            .flex_col()
-                            .child(self.render_header(cx))
-                            .child(self.render_messages())
-                            .child(self.render_composer(window, cx)),
-                    )
-                    .child(self.render_context_panel()),
+                    .child(self.render_workspace(window, cx)),
             )
     }
 }
@@ -954,19 +1178,16 @@ fn render_message_bubble(message: &ChatMessage) -> impl IntoElement {
     let text = render_message(message);
 
     match message {
-        ChatMessage::User { .. } => div()
-            .flex()
-            .justify_end()
-            .child(
-                div()
-                    .max_w(gpui::relative(0.86))
-                    .px_4()
-                    .py_3()
-                    .rounded_md()
-                    .bg(color(SELECTED_BG))
-                    .text_color(color("#d5ccc0"))
-                    .child(text),
-            ),
+        ChatMessage::User { .. } => div().flex().justify_end().child(
+            div()
+                .max_w(gpui::relative(0.86))
+                .px_4()
+                .py_3()
+                .rounded_md()
+                .bg(color(SELECTED_BG))
+                .text_color(color("#d5ccc0"))
+                .child(text),
+        ),
         ChatMessage::Tool { .. } => div()
             .flex()
             .flex_col()

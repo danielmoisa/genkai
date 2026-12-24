@@ -4,7 +4,7 @@ use std::{
 };
 
 use crate::chat::ChatMessage;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use uuid::Uuid;
 
 use crate::error::Error;
@@ -56,6 +56,7 @@ impl SessionStore {
     fn from_connection(conn: Connection) -> Result<Self, Error> {
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        let _ = conn.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()));
         conn.execute_batch(SCHEMA)?;
         Ok(Self { conn })
     }
@@ -127,7 +128,9 @@ impl SessionStore {
         session_id: Uuid,
         message: &ChatMessage,
     ) -> Result<i64, Error> {
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         ensure_session_exists(&tx, session_id)?;
 
         let position: i64 = tx.query_row(
@@ -175,7 +178,9 @@ impl SessionStore {
         session_id: Uuid,
         messages: &[ChatMessage],
     ) -> Result<(), Error> {
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         ensure_session_exists(&tx, session_id)?;
 
         tx.execute(
@@ -414,5 +419,46 @@ mod tests {
             assert_eq!(messages, vec![user("saved")]);
         }
         std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn concurrent_sessions_replace_messages_independently() {
+        let path = std::env::temp_dir().join(format!("memory-concurrent-{}.db", Uuid::new_v4()));
+        let mut store = SessionStore::open(&path).unwrap();
+        let first = store.create_session(Some("First")).unwrap();
+        let second = store.create_session(Some("Second")).unwrap();
+        drop(store);
+
+        let handles: Vec<_> = [first.id, second.id]
+            .into_iter()
+            .enumerate()
+            .map(|(ix, session_id)| {
+                let path = path.clone();
+                std::thread::spawn(move || {
+                    let mut store = SessionStore::open(&path).unwrap();
+                    for step in 0..10 {
+                        store
+                            .replace_messages(
+                                session_id,
+                                &[user(&format!("{ix}-{step}")), user(&format!("tail-{step}"))],
+                            )
+                            .unwrap();
+                    }
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap();
+        }
+
+        let store = SessionStore::open(&path).unwrap();
+        for session_id in [first.id, second.id] {
+            assert_eq!(store.message_count(session_id).unwrap(), 2);
+        }
+        for suffix in ["", "-wal", "-shm"] {
+            let mut sidecar = path.as_os_str().to_os_string();
+            sidecar.push(suffix);
+            std::fs::remove_file(sidecar).ok();
+        }
     }
 }
