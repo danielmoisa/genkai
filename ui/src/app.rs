@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use cli::{
     config::{ResolvedConfig, open_store, resolve_db_path},
-    messages::{render_message, role, title_from_prompt},
+    messages::{render_message, title_from_prompt},
 };
 use genkai::{Agent, domain::project::ProjectConfig};
 use gpui::{
@@ -14,16 +14,17 @@ use uuid::Uuid;
 
 use crate::input::{backspace, insert_char, is_paste_shortcut, should_submit, visible_messages};
 
-const WINDOW_BG: &str = "#14161a";
-const SIDEBAR_BG: &str = "#0f1115";
-const PANEL_BG: &str = "#1a1d24";
-const INPUT_BG: &str = "#10131a";
-const BORDER: &str = "#2a2f3a";
-const TEXT: &str = "#e6e8ee";
-const MUTED: &str = "#8b93a7";
-const ACCENT: &str = "#6ea8fe";
-const SELECTED_BG: &str = "#252b38";
-const ERROR: &str = "#f87171";
+const WINDOW_BG: &str = "#1b1916";
+const SIDEBAR_BG: &str = "#171512";
+const PANEL_BG: &str = "#211e1a";
+const INPUT_BG: &str = "#2a2621";
+const BORDER: &str = "#35302a";
+const TEXT: &str = "#ece5da";
+const MUTED: &str = "#9a9184";
+const ACCENT: &str = "#e3a04b";
+const SELECTED_BG: &str = "#2b2721";
+const ERROR: &str = "#e07a5f";
+const HOVER_BG: &str = "#24201c";
 const WINDOW_RADIUS: f32 = 8.0;
 
 fn color(hex: &str) -> gpui::Rgba {
@@ -348,7 +349,7 @@ impl AppView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .w(px(44.))
+                .w(px(42.))
                 .h_full()
                 .cursor_pointer()
                 .text_color(color(if danger { TEXT } else { MUTED }))
@@ -359,7 +360,7 @@ impl AppView {
         div()
             .flex()
             .items_center()
-            .h(px(36.))
+            .h(px(38.))
             .flex_none()
             .bg(color(SIDEBAR_BG))
             .border_b_1()
@@ -373,28 +374,41 @@ impl AppView {
                     .h_full()
                     .flex()
                     .items_center()
-                    .px_3()
+                    .gap_3()
+                    .px_4()
                     .on_mouse_down(MouseButton::Left, |_, window, _| {
                         window.start_window_move();
                     })
                     .child(
                         div()
                             .text_xs()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(color(ACCENT))
+                            .child("GENKAI"),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
                             .text_color(color(MUTED))
-                            .child("Genkai"),
+                            .child("·"),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(color(MUTED))
+                            .child(self.resolved.model.clone()),
                     ),
             )
             .child(
-                control("window-minimize", "–", "#252b38", false)
+                control("window-minimize", "–", HOVER_BG, false)
                     .on_click(|_, window, _| window.minimize_window()),
             )
             .child(
-                control("window-maximize", "□", "#252b38", false)
+                control("window-maximize", "□", HOVER_BG, false)
                     .on_click(|_, window, _| window.zoom_window()),
             )
             .child(
-                control("window-close", "✕", "#3a2226", true).on_click(|_, window, cx| {
+                control("window-close", "✕", "#3a2620", true).on_click(|_, window, cx| {
                     window.remove_window();
                     cx.quit();
                 }),
@@ -408,8 +422,9 @@ impl AppView {
         div()
             .flex()
             .flex_col()
-            .w(gpui::px(270.))
+            .w(gpui::px(244.))
             .h_full()
+            .flex_none()
             .bg(color(SIDEBAR_BG))
             .border_r_1()
             .border_color(color(BORDER))
@@ -423,30 +438,53 @@ impl AppView {
                     .justify_between()
                     .child(
                         div()
-                            .text_lg()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child("Genkai"),
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(color(TEXT))
+                                    .child("chat"),
+                            )
+                            .child(div().text_xs().text_color(color(MUTED)).child("⌄")),
                     )
                     .child(
                         div()
                             .id("new-session")
-                            .px_3()
+                            .px_2()
                             .py_1()
                             .rounded_md()
-                            .bg(color("#253247"))
+                            .bg(color(SELECTED_BG))
                             .text_color(color(ACCENT))
+                            .text_xs()
                             .cursor_pointer()
-                            .hover(|style| style.bg(color("#2f4160")))
+                            .hover(|style| style.bg(color(HOVER_BG)))
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.new_session(window, cx)),
                             )
-                            .child("New"),
+                            .child("+ Thread"),
                     ),
             )
-            .child(div().text_xs().text_color(color(MUTED)).child(format!(
-                "{} · {}",
-                self.resolved.model, self.resolved.base_url
-            )))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_xs()
+                    .text_color(color(MUTED))
+                    .child(
+                        div()
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(color(BORDER))
+                            .child("Project"),
+                    )
+                    .child(div().child(format!("{} sessions", sessions.len()))),
+            )
             .child(
                 div()
                     .id("sessions")
@@ -454,6 +492,7 @@ impl AppView {
                     .flex()
                     .flex_col()
                     .gap_1()
+                    .min_h(px(0.))
                     .overflow_y_scroll()
                     .when(sessions.is_empty(), |this| {
                         this.child(
@@ -476,31 +515,67 @@ impl AppView {
                         div()
                             .id(("session", ix))
                             .flex()
-                            .flex_col()
-                            .gap_1()
-                            .px_3()
+                            .items_center()
+                            .gap_2()
+                            .px_2()
                             .py_2()
                             .rounded_md()
                             .cursor_pointer()
                             .bg(color(if is_selected { SELECTED_BG } else { SIDEBAR_BG }))
-                            .hover(|style| style.bg(color("#1b202a")))
+                            .hover(|style| style.bg(color(HOVER_BG)))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.select_session(id, window, cx);
                             }))
-                            .child(div().text_sm().text_color(color(TEXT)).child(title))
                             .child(
                                 div()
                                     .text_xs()
-                                    .text_color(color(MUTED))
-                                    .child(short_id.to_string()),
+                                    .text_color(color(if is_selected { ACCENT } else { MUTED }))
+                                    .child("◆"),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .text_ellipsis()
+                                            .text_color(color(if is_selected { TEXT } else { MUTED }))
+                                            .child(title),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(color(MUTED))
+                                            .child(short_id.to_string()),
+                                    ),
                             )
                     })),
             )
             .child(
                 div()
-                    .text_xs()
-                    .text_color(color(MUTED))
-                    .child(self.db_path.display().to_string()),
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(color(BORDER))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(color(MUTED))
+                            .child(self.resolved.base_url.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(color(MUTED))
+                            .text_ellipsis()
+                            .child(self.db_path.display().to_string()),
+                    ),
             )
     }
 
@@ -516,49 +591,64 @@ impl AppView {
             .items_center()
             .gap_2()
             .px_4()
-            .py_3()
+            .py_2()
             .border_b_1()
             .border_color(color(BORDER))
             .bg(color(PANEL_BG))
             .child(
                 div()
                     .flex_1()
+                    .min_w(px(0.))
                     .flex()
                     .flex_col()
                     .gap_1()
                     .child(
                         div()
-                            .text_base()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(color(MUTED))
-                            .child(match selected {
-                                Some(id) => format!("session {id}"),
-                                None => "prompt starts a new session".to_string(),
-                            }),
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .px_2()
+                                    .py_1()
+                                    .rounded_md()
+                                    .bg(color(SELECTED_BG))
+                                    .text_sm()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(color(TEXT))
+                                    .text_ellipsis()
+                                    .child(title),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(color(MUTED))
+                                    .child(match selected {
+                                        Some(id) => format!("· {id}"),
+                                        None => "· prompt starts a session".to_string(),
+                                    }),
+                            ),
                     ),
             )
             .when(selected.is_some(), |this| {
                 this.child(
                     div()
                         .id("rename-input")
-                        .w(gpui::px(240.))
-                        .px_3()
-                        .py_2()
+                        .w(gpui::px(200.))
+                        .min_w(px(0.))
+                        .px_2()
+                        .py_1()
                         .rounded_md()
                         .bg(color(INPUT_BG))
                         .border_1()
                         .border_color(color(BORDER))
+                        .text_sm()
                         .cursor(CursorStyle::IBeam)
                         .track_focus(&self.rename_focus)
                         .on_mouse_down(MouseButton::Left, cx.listener(Self::focus_rename))
                         .on_key_down(cx.listener(Self::on_rename_key))
                         .child(if self.rename.is_empty() {
-                            div().text_color(color(MUTED)).child("Rename session...")
+                            div().text_color(color(MUTED)).child("Rename...")
                         } else {
                             div().text_color(color(TEXT)).child(self.rename.clone())
                         }),
@@ -566,26 +656,27 @@ impl AppView {
                 .child(
                     div()
                         .id("rename-session")
-                        .px_3()
-                        .py_2()
+                        .px_2()
+                        .py_1()
                         .rounded_md()
-                        .bg(color("#263245"))
+                        .bg(color(SELECTED_BG))
                         .text_color(color(TEXT))
+                        .text_xs()
                         .cursor_pointer()
-                        .hover(|style| style.bg(color("#33435e")))
+                        .hover(|style| style.bg(color(HOVER_BG)))
                         .on_click(cx.listener(|this, _, _, cx| this.rename_selected(cx)))
                         .child("Rename"),
                 )
                 .child(
                     div()
                         .id("delete-session")
-                        .px_3()
-                        .py_2()
+                        .px_2()
+                        .py_1()
                         .rounded_md()
-                        .bg(color("#3a2226"))
                         .text_color(color(ERROR))
+                        .text_xs()
                         .cursor_pointer()
-                        .hover(|style| style.bg(color("#512a30")))
+                        .hover(|style| style.bg(color("#3a2620")))
                         .on_click(
                             cx.listener(|this, _, window, cx| this.delete_selected(window, cx)),
                         )
@@ -600,21 +691,34 @@ impl AppView {
         div()
             .id("messages")
             .flex_1()
+            .min_h(px(0.))
             .overflow_y_scroll()
             .track_scroll(&self.messages_scroll)
             .flex()
             .flex_col()
-            .gap_3()
-            .p_4()
+            .gap_4()
+            .p_5()
             .when(items.is_empty(), |this| {
                 this.child(
                     div()
                         .flex_1()
                         .flex()
+                        .flex_col()
                         .items_center()
                         .justify_center()
-                        .text_color(color(MUTED))
-                        .child("Start a conversation with the agent"),
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(color(TEXT))
+                                .child("Start a conversation with the agent"),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(color(MUTED))
+                                .child("Prompts appear here as a running transcript."),
+                        ),
                 )
             })
             .children(visible_messages(&items).map(render_message_bubble))
@@ -627,18 +731,19 @@ impl AppView {
             .flex()
             .flex_col()
             .gap_2()
-            .p_4()
+            .px_4()
+            .pt_3()
+            .pb_2()
             .border_t_1()
             .border_color(color(BORDER))
             .bg(color(PANEL_BG))
-            .rounded_br(px(WINDOW_RADIUS))
             .when_some(self.status.clone(), |this, status| {
                 this.child(
                     div()
                         .px_3()
                         .py_2()
                         .rounded_md()
-                        .bg(color("#3a2226"))
+                        .bg(color("#3a2620"))
                         .text_color(color(ERROR))
                         .text_sm()
                         .child(status),
@@ -648,19 +753,21 @@ impl AppView {
                 div()
                     .flex()
                     .items_end()
-                    .gap_3()
+                    .gap_2()
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .bg(color(INPUT_BG))
+                    .border_1()
+                    .border_color(color(if focused { ACCENT } else { BORDER }))
                     .child(
                         div()
                             .id("prompt-input")
                             .flex_1()
-                            .min_h(gpui::px(72.))
-                            .max_h(gpui::px(220.))
+                            .min_w(px(0.))
+                            .min_h(px(24.))
+                            .max_h(px(200.))
                             .overflow_y_scroll()
-                            .p_3()
-                            .rounded_md()
-                            .bg(color(INPUT_BG))
-                            .border_1()
-                            .border_color(color(if focused { ACCENT } else { BORDER }))
                             .cursor(CursorStyle::IBeam)
                             .track_focus(&self.prompt_focus)
                             .on_mouse_down(MouseButton::Left, cx.listener(Self::focus_prompt))
@@ -680,11 +787,14 @@ impl AppView {
                     .child(
                         div()
                             .id("send-prompt")
-                            .px_4()
-                            .py_2()
+                            .px_3()
+                            .py_1()
                             .rounded_md()
-                            .bg(color(if self.busy { "#2a303a" } else { "#2f5ea8" }))
-                            .text_color(color(if self.busy { MUTED } else { TEXT }))
+                            .flex_none()
+                            .bg(color(if self.busy { "#3a332b" } else { ACCENT }))
+                            .text_color(color(if self.busy { MUTED } else { "#1b1916" }))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_xs()
                             .cursor_pointer()
                             .on_click(cx.listener(|this, _, window, cx| this.send(window, cx)))
                             .child(if self.busy { "Running..." } else { "Send" }),
@@ -692,9 +802,113 @@ impl AppView {
             )
             .child(
                 div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
                     .text_xs()
                     .text_color(color(MUTED))
-                    .child("Enter to send · Shift+Enter for newline · Ctrl/Cmd+V paste"),
+                    .child("Choose model · Accounts · Enter to send")
+                    .child(
+                        div()
+                            .min_w(px(0.))
+                            .text_ellipsis()
+                            .child(self.resolved.working_dir.display().to_string()),
+                    ),
+            )
+    }
+
+    fn render_context_panel(&self) -> impl IntoElement {
+        let info = |label: &'static str, value: String| {
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(div().text_xs().text_color(color(MUTED)).child(label))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(color(TEXT))
+                        .text_ellipsis()
+                        .child(value),
+                )
+        };
+
+        div()
+            .flex()
+            .flex_col()
+            .w(px(252.))
+            .h_full()
+            .flex_none()
+            .bg(color(SIDEBAR_BG))
+            .border_l_1()
+            .border_color(color(BORDER))
+            .rounded_br(px(WINDOW_RADIUS))
+            .p_4()
+            .gap_4()
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(color(ACCENT))
+                    .child("CONTEXT"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(info(
+                        "Session",
+                        self.selected
+                            .map(|id| id.to_string())
+                            .unwrap_or_else(|| "New session".to_string()),
+                    ))
+                    .child(info("Messages", self.messages.len().to_string()))
+                    .child(info(
+                        "Model",
+                        self.resolved.model.clone(),
+                    ))
+                    .child(info(
+                        "Endpoint",
+                        self.resolved.base_url.clone(),
+                    ))
+                    .child(info(
+                        "Workspace",
+                        self.resolved.working_dir.display().to_string(),
+                    )),
+            )
+            .child(div().h(px(1.)).w_full().bg(color(BORDER)))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(color(MUTED))
+                            .child("SHORTCUTS"),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(color(MUTED))
+                            .child("Enter — send prompt"),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(color(MUTED))
+                            .child("Shift+Enter — newline"),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(color(MUTED))
+                            .child("Ctrl/Cmd+V — paste"),
+                    ),
             )
     }
 }
@@ -730,41 +944,51 @@ impl Render for AppView {
                             .child(self.render_header(cx))
                             .child(self.render_messages())
                             .child(self.render_composer(window, cx)),
-                    ),
+                    )
+                    .child(self.render_context_panel()),
             )
     }
 }
 
 fn render_message_bubble(message: &ChatMessage) -> impl IntoElement {
     let text = render_message(message);
-    let role_name = role(message);
-    let label_color = match message {
-        ChatMessage::User { .. } => "#93c5fd",
-        ChatMessage::Assistant { .. } => "#86efac",
-        ChatMessage::Tool { .. } => "#fbbf24",
-        _ => MUTED,
-    };
 
-    div()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .p_3()
-        .rounded_md()
-        .bg(color("#1b1f27"))
-        .border_1()
-        .border_color(color(BORDER))
-        .child(
-            div()
-                .text_xs()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(color(label_color))
-                .child(match role_name {
-                    "user" => "you".to_string(),
-                    other => other.to_string(),
-                }),
-        )
-        .child(div().text_color(color(TEXT)).child(text))
+    match message {
+        ChatMessage::User { .. } => div()
+            .flex()
+            .justify_end()
+            .child(
+                div()
+                    .max_w(gpui::relative(0.86))
+                    .px_4()
+                    .py_3()
+                    .rounded_md()
+                    .bg(color(SELECTED_BG))
+                    .text_color(color("#c9c0b2"))
+                    .child(text),
+            ),
+        ChatMessage::Tool { .. } => div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .px_4()
+            .py_3()
+            .rounded_md()
+            .bg(color("#241f19"))
+            .border_1()
+            .border_color(color("#453829"))
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(color(ACCENT))
+                    .child("tool"),
+            )
+            .child(div().text_color(color("#d8c7ac")).child(text)),
+        _ => div()
+            .px_1()
+            .child(div().text_color(color(TEXT)).child(text)),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
