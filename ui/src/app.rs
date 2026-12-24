@@ -903,10 +903,9 @@ impl AppView {
                             .text_color(color(MUTED))
                             .text_ellipsis()
                             .child(
-                                self.selected
-                                    .and_then(|id| self.selected_model(id))
-                                    .map(|choice| choice.label())
-                                    .unwrap_or_else(|| "no model configured".to_string()),
+                                self.current_workspace()
+                                    .map(|workspace| workspace.working_dir.display().to_string())
+                                    .unwrap_or_default(),
                             ),
                     ),
             )
@@ -1574,10 +1573,6 @@ impl AppView {
             .unwrap_or_else(|| "No model configured".to_string());
         let menu_open = self.open_model_menu == Some(id);
         let model_choices = self.model_choices.clone();
-        let working_dir = self
-            .workspace_for_session(id)
-            .map(|workspace| workspace.working_dir.display().to_string())
-            .unwrap_or_default();
 
         div()
             .flex()
@@ -1786,8 +1781,7 @@ impl AppView {
                     .gap_3()
                     .text_xs()
                     .text_color(color(MUTED))
-                    .child("Enter to send · Shift+Enter newline")
-                    .child(div().min_w(px(0.)).text_ellipsis().child(working_dir)),
+                    .child("Enter to send · Shift+Enter newline"),
             )
             .into_any_element()
     }
