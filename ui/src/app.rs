@@ -14,17 +14,17 @@ use uuid::Uuid;
 
 use crate::input::{backspace, insert_char, is_paste_shortcut, should_submit, visible_messages};
 
-const WINDOW_BG: &str = "#1b1916";
-const SIDEBAR_BG: &str = "#171512";
-const PANEL_BG: &str = "#211e1a";
-const INPUT_BG: &str = "#2a2621";
-const BORDER: &str = "#35302a";
-const TEXT: &str = "#ece5da";
-const MUTED: &str = "#9a9184";
-const ACCENT: &str = "#e3a04b";
-const SELECTED_BG: &str = "#2b2721";
-const ERROR: &str = "#e07a5f";
-const HOVER_BG: &str = "#24201c";
+const WINDOW_BG: &str = "#23201d";
+const SIDEBAR_BG: &str = "#1a1714";
+const PANEL_BG: &str = "#2b2722";
+const INPUT_BG: &str = "#1f1c18";
+const BORDER: &str = "#3b3530";
+const TEXT: &str = "#eee6db";
+const MUTED: &str = "#9e968a";
+const ACCENT: &str = "#d98a55";
+const SELECTED_BG: &str = "#332d26";
+const ERROR: &str = "#e07055";
+const HOVER_BG: &str = "#2f2a24";
 const WINDOW_RADIUS: f32 = 8.0;
 
 fn color(hex: &str) -> gpui::Rgba {
@@ -408,7 +408,7 @@ impl AppView {
                     .on_click(|_, window, _| window.zoom_window()),
             )
             .child(
-                control("window-close", "✕", "#3a2620", true).on_click(|_, window, cx| {
+                control("window-close", "✕", "#4a2a1e", true).on_click(|_, window, cx| {
                     window.remove_window();
                     cx.quit();
                 }),
@@ -676,7 +676,7 @@ impl AppView {
                         .text_color(color(ERROR))
                         .text_xs()
                         .cursor_pointer()
-                        .hover(|style| style.bg(color("#3a2620")))
+                        .hover(|style| style.bg(color("#4a2a1e")))
                         .on_click(
                             cx.listener(|this, _, window, cx| this.delete_selected(window, cx)),
                         )
@@ -743,7 +743,7 @@ impl AppView {
                         .px_3()
                         .py_2()
                         .rounded_md()
-                        .bg(color("#3a2620"))
+                        .bg(color("#4a2a1e"))
                         .text_color(color(ERROR))
                         .text_sm()
                         .child(status),
@@ -791,8 +791,8 @@ impl AppView {
                             .py_1()
                             .rounded_md()
                             .flex_none()
-                            .bg(color(if self.busy { "#3a332b" } else { ACCENT }))
-                            .text_color(color(if self.busy { MUTED } else { "#1b1916" }))
+                            .bg(color(if self.busy { "#3a342d" } else { ACCENT }))
+                            .text_color(color(if self.busy { MUTED } else { "#1a1714" }))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_xs()
                             .cursor_pointer()
@@ -964,7 +964,7 @@ fn render_message_bubble(message: &ChatMessage) -> impl IntoElement {
                     .py_3()
                     .rounded_md()
                     .bg(color(SELECTED_BG))
-                    .text_color(color("#c9c0b2"))
+                    .text_color(color("#d5ccc0"))
                     .child(text),
             ),
         ChatMessage::Tool { .. } => div()
@@ -974,9 +974,9 @@ fn render_message_bubble(message: &ChatMessage) -> impl IntoElement {
             .px_4()
             .py_3()
             .rounded_md()
-            .bg(color("#241f19"))
+            .bg(color("#2e2822"))
             .border_1()
-            .border_color(color("#453829"))
+            .border_color(color("#5c4632"))
             .child(
                 div()
                     .text_xs()
@@ -984,7 +984,7 @@ fn render_message_bubble(message: &ChatMessage) -> impl IntoElement {
                     .text_color(color(ACCENT))
                     .child("tool"),
             )
-            .child(div().text_color(color("#d8c7ac")).child(text)),
+            .child(div().text_color(color("#e2d4bd")).child(text)),
         _ => div()
             .px_1()
             .child(div().text_color(color(TEXT)).child(text)),
