@@ -1183,7 +1183,7 @@ impl Render for AppView {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn run_turn(
+pub(crate) fn run_turn(
     api_key: String,
     base_url: String,
     model: String,

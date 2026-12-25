@@ -2,6 +2,7 @@ mod app;
 mod components;
 mod config_panel;
 mod input;
+mod perf;
 mod provider_config;
 mod theme;
 mod workspace;
@@ -15,6 +16,8 @@ use gpui::{
 use gpui_platform::application;
 
 use crate::app::AppView;
+use crate::perf::PerfConfig;
+use std::time::Duration;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -25,6 +28,42 @@ use crate::app::AppView;
 struct UiArgs {
     #[command(flatten)]
     global: GlobalArgs,
+    #[arg(long)]
+    perf_test: bool,
+    #[arg(long, default_value_t = perf::DEFAULT_AGENTS)]
+    perf_agents: usize,
+    #[arg(long, default_value_t = perf::DEFAULT_RESPONSE_DELAY_MS)]
+    perf_delay_ms: u64,
+    #[arg(long, default_value_t = perf::DEFAULT_REFRESH_INTERVAL_MS)]
+    perf_refresh_ms: u64,
+    #[arg(long, default_value_t = perf::DEFAULT_TIMEOUT_SECS)]
+    perf_timeout_secs: u64,
+}
+
+fn run_perf_test(args: &UiArgs) {
+    if args.perf_refresh_ms == 0 {
+        eprintln!("error: --perf-refresh-ms must be greater than zero");
+        std::process::exit(1);
+    }
+    let config = PerfConfig {
+        agents: args.perf_agents,
+        response_delay: Duration::from_millis(args.perf_delay_ms),
+        refresh_interval: Duration::from_millis(args.perf_refresh_ms),
+        timeout: Duration::from_secs(args.perf_timeout_secs),
+    };
+    match perf::run(config) {
+        Ok(report) => {
+            println!("{}", report.summary());
+            if let Err(err) = report.within_budget() {
+                eprintln!("performance budget failed: {err}");
+                std::process::exit(1);
+            }
+        }
+        Err(err) => {
+            eprintln!("error: {err}");
+            std::process::exit(1);
+        }
+    }
 }
 
 fn main() {
@@ -33,6 +72,10 @@ fn main() {
     }
 
     let args = UiArgs::parse();
+    if args.perf_test {
+        run_perf_test(&args);
+        return;
+    }
     let global = args.global;
 
     application().run(move |cx: &mut App| {
