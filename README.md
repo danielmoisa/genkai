@@ -94,6 +94,23 @@ cargo run -p ui -- --config genkai.json
 
 The UI keeps a session sidebar on the left and a workspace of agent columns on the right. Each configured project appears as a workspace tab; the `local` workspace uses the current directory. Workspaces keep their own sessions, open agent columns, column order, and selection while sharing the global provider/model configuration. Use **+ Thread** to start a session in the active workspace, click a session to open it in a column, or use the column controls to select, focus, reorder, or close it. Edit the title field and click **Rename** to rename a session, or click **Delete** to remove it. Type a prompt and press Enter to send it (Shift+Enter inserts a newline) or click **Send**. Each column stores its own model selection and can run concurrently.
 
+### Performance test
+
+Run the headless many-agent load test with a local mock provider:
+
+```bash
+# Built-in test (64 concurrent agents)
+cargo test -p ui --bin genkai-ui perf::tests::many_running_agents_performance -- --nocapture
+
+# CLI mode (default 128 concurrent agents)
+cargo run -p ui -- --perf-test
+
+# Override load and timing
+cargo run -p ui -- --perf-test --perf-agents 256 --perf-delay-ms 25 --perf-refresh-ms 25 --perf-timeout-secs 120
+```
+
+The test reports agent latency p50/p95/max and UI refresh cost, then fails if agents time out, fail, miss persisted messages, or exceed latency budgets.
+
 ### Crates
 
 - `genkai`: agent loop, provider config, project/folder context, tool execution.
