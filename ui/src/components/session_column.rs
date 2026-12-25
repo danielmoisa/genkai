@@ -395,8 +395,16 @@ impl SessionColumn {
                             .py_1()
                             .rounded_md()
                             .flex_none()
-                            .bg(color(if busy { "#3a342d" } else { theme::ACCENT }))
-                            .text_color(color(if busy { theme::MUTED } else { "#1a1714" }))
+                            .bg(color(if busy {
+                                theme::SELECTED_BG
+                            } else {
+                                theme::ACCENT
+                            }))
+                            .text_color(color(if busy {
+                                theme::MUTED
+                            } else {
+                                theme::SIDEBAR_BG
+                            }))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_xs()
                             .cursor_pointer()
@@ -440,7 +448,7 @@ impl RenderOnce for SessionColumn {
             .h_full()
             .border_r_1()
             .border_color(color(theme::BORDER))
-            .when(is_selected, |this| this.bg(color("#26221f")))
+            .when(is_selected, |this| this.bg(color(theme::SELECTED_BG)))
             .when_some(self.on_activate.clone(), |this, listener| {
                 this.on_mouse_down(MouseButton::Left, move |event, window, cx| {
                     listener(event, window, cx)

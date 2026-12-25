@@ -76,7 +76,7 @@ fn render_bubble(message: &ChatMessage) -> impl IntoElement {
                 .py_3()
                 .rounded_md()
                 .bg(color(theme::SELECTED_BG))
-                .text_color(color("#d5ccc0"))
+                .text_color(color(theme::TEXT))
                 .child(text),
         ),
         ChatMessage::Tool { .. } => div()
@@ -86,9 +86,9 @@ fn render_bubble(message: &ChatMessage) -> impl IntoElement {
             .px_4()
             .py_3()
             .rounded_md()
-            .bg(color("#2e2822"))
+            .bg(color(theme::PANEL_BG))
             .border_1()
-            .border_color(color("#5c4632"))
+            .border_color(color(theme::BORDER))
             .child(
                 div()
                     .text_xs()
@@ -96,7 +96,7 @@ fn render_bubble(message: &ChatMessage) -> impl IntoElement {
                     .text_color(color(theme::ACCENT))
                     .child("tool"),
             )
-            .child(div().text_color(color("#e2d4bd")).child(text)),
+            .child(div().text_color(color(theme::TEXT)).child(text)),
         _ => div()
             .px_1()
             .child(div().text_color(color(theme::TEXT)).child(text)),

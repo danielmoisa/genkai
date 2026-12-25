@@ -896,11 +896,11 @@ impl Render for ConfigPanel {
                                                 .py_2()
                                                 .rounded_md()
                                                 .bg(color(theme::ACCENT))
-                                                .text_color(color("#1a1714"))
+                                                .text_color(color(theme::SIDEBAR_BG))
                                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                                 .text_xs()
                                                 .cursor_pointer()
-                                                .hover(|style| style.bg(color("#e39a66")))
+                                                .hover(|style| style.bg(color(theme::ACCENT_HOVER)))
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.save_providers(cx);
                                                 }))

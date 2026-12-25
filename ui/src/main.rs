@@ -28,6 +28,10 @@ struct UiArgs {
 }
 
 fn main() {
+    unsafe {
+        std::env::set_var("XCURSOR_SIZE", "24");
+    }
+
     let args = UiArgs::parse();
     let global = args.global;
 

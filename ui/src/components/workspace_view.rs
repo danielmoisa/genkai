@@ -158,11 +158,11 @@ impl RenderOnce for WorkspaceView {
                                         .py_2()
                                         .rounded_md()
                                         .bg(color(theme::ACCENT))
-                                        .text_color(color("#1a1714"))
+                                        .text_color(color(theme::SIDEBAR_BG))
                                         .text_xs()
                                         .font_weight(gpui::FontWeight::SEMIBOLD)
                                         .cursor_pointer()
-                                        .hover(|style| style.bg(color("#e39a66")))
+                                        .hover(|style| style.bg(color(theme::ACCENT_HOVER)))
                                         .when_some(listener, |this, listener| {
                                             this.on_click(move |event, window, cx| {
                                                 listener(event, window, cx)
