@@ -33,6 +33,7 @@ pub struct ConfigPanel {
     config_draft: Config,
     config_path: PathBuf,
     selected_provider: Option<usize>,
+    catalog_selection: Option<CatalogRow>,
     provider_form: ProviderForm,
     config_error: Option<String>,
     config_status: Option<String>,
@@ -64,6 +65,7 @@ impl ConfigPanel {
             config_draft: Config::default(),
             config_path,
             selected_provider: None,
+            catalog_selection: None,
             provider_form: ProviderForm::default(),
             config_error: None,
             config_status: None,
@@ -119,6 +121,7 @@ impl ConfigPanel {
         self.config_error = None;
         self.config_status = None;
         self.selected_provider = (!self.config_draft.providers.is_empty()).then_some(0);
+        self.catalog_selection = None;
         self.catalog_search.clear();
         self.rebuild_catalog_rows();
         self.load_provider_form();
@@ -239,6 +242,7 @@ impl ConfigPanel {
             return;
         }
         self.selected_provider = Some(ix);
+        self.catalog_selection = None;
         self.load_provider_form();
         self.config_error = None;
         self.config_status = None;
@@ -247,22 +251,72 @@ impl ConfigPanel {
         cx.notify();
     }
 
-    fn add_provider(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn select_catalog_provider(
+        &mut self,
+        row: CatalogRow,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.commit_provider_form();
-        let ix = self.config_draft.providers.len();
-        self.config_draft.providers.push(ProviderConfig {
-            id: String::new(),
-            name: None,
-            api_key: String::new(),
-            base_url: None,
-            models: Vec::new(),
-        });
-        self.selected_provider = Some(ix);
-        self.provider_form = ProviderForm::default();
         self.config_error = None;
         self.config_status = None;
-        let handle = self.provider_focus_ref(ConfigField::ProviderId).clone();
+        if let Some(ix) = self
+            .config_draft
+            .providers
+            .iter()
+            .position(|provider| provider.id == row.id)
+        {
+            self.selected_provider = Some(ix);
+            self.catalog_selection = None;
+            self.load_provider_form();
+        } else {
+            self.selected_provider = None;
+            self.catalog_selection = Some(row.clone());
+            self.provider_form = ProviderForm {
+                provider_id: row.id,
+                name: row.name,
+                base_url: row.api.unwrap_or_default(),
+                api_key: String::new(),
+                models: String::new(),
+            };
+        }
+        let handle = self.provider_focus_ref(ConfigField::ApiKey).clone();
         window.focus(&handle, cx);
+        cx.notify();
+    }
+
+    fn add_selected_catalog_provider(&mut self, cx: &mut Context<Self>) {
+        let Some(row) = self.catalog_selection.clone() else {
+            return;
+        };
+        if self
+            .config_draft
+            .providers
+            .iter()
+            .any(|provider| provider.id == row.id)
+        {
+            self.catalog_selection = None;
+            cx.notify();
+            return;
+        }
+        let mut provider = ProviderConfig {
+            id: row.id,
+            name: non_empty(&row.name),
+            api_key: String::new(),
+            base_url: row.api.and_then(|url| non_empty(&url)),
+            models: Vec::new(),
+        };
+        self.provider_form.apply_to(&mut provider);
+        let ix = self.config_draft.providers.len();
+        self.config_draft.providers.push(provider);
+        self.selected_provider = Some(ix);
+        self.catalog_selection = None;
+        self.load_provider_form();
+        self.config_error = None;
+        self.config_status = Some(format!(
+            "Added {}. Enter API key or use its env var, then Save.",
+            row.name
+        ));
         cx.notify();
     }
 
@@ -279,6 +333,7 @@ impl ConfigPanel {
         } else {
             Some(ix.min(self.config_draft.providers.len() - 1))
         };
+        self.catalog_selection = None;
         self.load_provider_form();
         self.config_error = None;
         self.config_status = None;
@@ -314,45 +369,6 @@ impl ConfigPanel {
             self.rebuild_catalog_rows();
             cx.notify();
         }
-    }
-
-    fn add_catalog_provider(
-        &mut self,
-        id: String,
-        name: String,
-        base_url: Option<String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.commit_provider_form();
-        self.config_error = None;
-        if let Some(ix) = self
-            .config_draft
-            .providers
-            .iter()
-            .position(|provider| provider.id == id)
-        {
-            self.selected_provider = Some(ix);
-            self.load_provider_form();
-            self.config_status = Some(format!("{name} is already configured"));
-        } else {
-            let ix = self.config_draft.providers.len();
-            self.config_draft.providers.push(ProviderConfig {
-                id,
-                name: non_empty(&name),
-                api_key: String::new(),
-                base_url: base_url.and_then(|url| non_empty(&url)),
-                models: Vec::new(),
-            });
-            self.selected_provider = Some(ix);
-            self.load_provider_form();
-            self.config_status = Some(format!(
-                "Added {name}. Enter API key or use its env var, then Save."
-            ));
-        }
-        let handle = self.provider_focus_ref(ConfigField::ApiKey).clone();
-        window.focus(&handle, cx);
-        cx.notify();
     }
 
     fn save_providers(&mut self, cx: &mut Context<Self>) {
@@ -474,15 +490,10 @@ impl ConfigPanel {
             .into_any_element()
     }
 
-    fn render_catalog_row(
-        row: CatalogRow,
-        configured: bool,
-        cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
-        let add_id = row.id.clone();
-        let add_name = row.name.clone();
-        let add_api = row.api.clone();
+    fn render_catalog_row(row: CatalogRow, cx: &mut Context<Self>) -> gpui::AnyElement {
         let row_id = row.id.clone();
+        let row_name = row.name.clone();
+        let row_models = row.models;
         div()
             .id(format!("catalog-provider-{row_id}"))
             .flex()
@@ -496,13 +507,7 @@ impl ConfigPanel {
             .cursor_pointer()
             .hover(|style| style.bg(color(theme::HOVER_BG)))
             .on_click(cx.listener(move |this, _, window, cx| {
-                this.add_catalog_provider(
-                    add_id.clone(),
-                    add_name.clone(),
-                    add_api.clone(),
-                    window,
-                    cx,
-                );
+                this.select_catalog_provider(row.clone(), window, cx);
             }))
             .child(
                 div()
@@ -515,26 +520,15 @@ impl ConfigPanel {
                             .text_xs()
                             .text_color(color(theme::TEXT))
                             .text_ellipsis()
-                            .child(row.name),
+                            .child(row_name),
                     )
                     .child(
                         div()
                             .text_xs()
                             .text_color(color(theme::MUTED))
                             .text_ellipsis()
-                            .child(format!("{} · {} models", row.id, row.models)),
+                            .child(format!("{} · {} models", row_id, row_models)),
                     ),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .text_xs()
-                    .text_color(color(if configured {
-                        theme::MUTED
-                    } else {
-                        theme::ACCENT
-                    }))
-                    .child(if configured { "✓" } else { "+" }),
             )
             .into_any_element()
     }
@@ -543,6 +537,8 @@ impl ConfigPanel {
 impl Render for ConfigPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let selected = self.selected_provider;
+        let catalog_selection = self.catalog_selection.clone();
+        let has_selection = selected.is_some() || catalog_selection.is_some();
         let error = self.config_error.clone();
         let status = self.config_status.clone();
         let config_path = self.config_path.display().to_string();
@@ -709,23 +705,6 @@ impl Render for ConfigPanel {
                             )
                             .child(
                                 div()
-                                    .id("add-provider")
-                                    .px_2()
-                                    .py_2()
-                                    .rounded_md()
-                                    .border_1()
-                                    .border_color(color(theme::BORDER))
-                                    .text_xs()
-                                    .text_color(color(theme::ACCENT))
-                                    .cursor_pointer()
-                                    .hover(|style| style.bg(color(theme::HOVER_BG)))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.add_provider(window, cx);
-                                    }))
-                                    .child("+ Add blank provider"),
-                            )
-                            .child(
-                                div()
                                     .mt_1()
                                     .pt_2()
                                     .border_t_1()
@@ -798,14 +777,7 @@ impl Render for ConfigPanel {
                                             range
                                                 .filter_map(|ix| {
                                                     let row = panel.catalog_rows.get(ix)?.clone();
-                                                    let configured = panel
-                                                        .config_draft
-                                                        .providers
-                                                        .iter()
-                                                        .any(|provider| provider.id == row.id);
-                                                    Some(Self::render_catalog_row(
-                                                        row, configured, cx,
-                                                    ))
+                                                    Some(Self::render_catalog_row(row, cx))
                                                 })
                                                 .collect::<Vec<_>>()
                                         },
@@ -858,15 +830,14 @@ impl Render for ConfigPanel {
                                         .child(status),
                                 )
                             })
-                            .when(selected.is_none(), |this| {
+                            .when(!has_selection, |this| {
                                 this.child(
-                                    div()
-                                        .text_sm()
-                                        .text_color(color(theme::MUTED))
-                                        .child("Add a provider to configure models."),
+                                    div().text_sm().text_color(color(theme::MUTED)).child(
+                                        "Select a provider from the catalog to configure it.",
+                                    ),
                                 )
                             })
-                            .when(selected.is_some(), |this| {
+                            .when(has_selection, |this| {
                                 this.child(self.render_config_field(
                                     "Provider ID",
                                     "openrouter, ollama, or a custom id",
@@ -935,23 +906,44 @@ impl Render for ConfigPanel {
                                                 }))
                                                 .child("Save"),
                                         )
-                                        .child(
-                                            div()
-                                                .id("delete-provider")
-                                                .px_3()
-                                                .py_2()
-                                                .rounded_md()
-                                                .border_1()
-                                                .border_color(color(theme::BORDER))
-                                                .text_xs()
-                                                .text_color(color(theme::ERROR))
-                                                .cursor_pointer()
-                                                .hover(|style| style.bg(color(theme::ERROR_BG)))
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.delete_provider(cx);
-                                                }))
-                                                .child("Delete provider"),
-                                        ),
+                                        .when(catalog_selection.is_some(), |this| {
+                                            this.child(
+                                                div()
+                                                    .id("add-provider")
+                                                    .px_3()
+                                                    .py_2()
+                                                    .rounded_md()
+                                                    .border_1()
+                                                    .border_color(color(theme::BORDER))
+                                                    .text_xs()
+                                                    .text_color(color(theme::ACCENT))
+                                                    .cursor_pointer()
+                                                    .hover(|style| style.bg(color(theme::HOVER_BG)))
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.add_selected_catalog_provider(cx);
+                                                    }))
+                                                    .child("Add provider"),
+                                            )
+                                        })
+                                        .when(selected.is_some(), |this| {
+                                            this.child(
+                                                div()
+                                                    .id("delete-provider")
+                                                    .px_3()
+                                                    .py_2()
+                                                    .rounded_md()
+                                                    .border_1()
+                                                    .border_color(color(theme::BORDER))
+                                                    .text_xs()
+                                                    .text_color(color(theme::ERROR))
+                                                    .cursor_pointer()
+                                                    .hover(|style| style.bg(color(theme::ERROR_BG)))
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.delete_provider(cx);
+                                                    }))
+                                                    .child("Delete provider"),
+                                            )
+                                        }),
                                 )
                             }),
                     ),
