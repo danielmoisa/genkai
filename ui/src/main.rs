@@ -1,5 +1,9 @@
 mod app;
+mod components;
+mod config_panel;
 mod input;
+mod provider_config;
+mod theme;
 mod workspace;
 
 use clap::Parser;

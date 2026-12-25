@@ -1,7 +1,8 @@
 use std::{
     collections::{HashMap, HashSet},
-    fs,
     path::PathBuf,
+    rc::Rc,
+    sync::Arc,
     time::Duration,
 };
 
@@ -10,115 +11,27 @@ use cli::{
         ModelChoice, config_write_path, db_catalog_path, open_store, resolve_db_path,
         resolve_model_choices,
     },
-    messages::{render_message, title_from_prompt},
+    messages::title_from_prompt,
 };
 use genkai::{
     Agent,
     catalog::ModelCatalog,
-    domain::{
-        config::{Config, ProviderConfig},
-        project::ProjectConfig,
-    },
+    domain::{config::Config, project::ProjectConfig},
 };
 use gpui::{
-    Context, CursorStyle, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, Render,
-    ScrollHandle, Task, Window, div, prelude::*, px, rgb,
+    Context, Entity, FocusHandle, KeyDownEvent, MouseDownEvent, Render, ScrollHandle, Subscription,
+    Task, Window, div, prelude::*, px,
 };
 use memory::{SessionStore, chat::ChatMessage, session::Session};
 use uuid::Uuid;
 
 use crate::{
-    input::{backspace, insert_char, is_paste_shortcut, should_submit, visible_messages},
+    components::{SessionColumn, Sidebar, SidebarSession, Titlebar, WorkspaceTab, WorkspaceView},
+    config_panel::{ConfigPanel, ConfigPanelEvent},
+    input::{backspace, insert_char, is_paste_shortcut, should_submit},
+    theme::{self, WINDOW_RADIUS, color},
     workspace::{Workspace, build_workspaces},
 };
-
-const WINDOW_BG: &str = "#23201d";
-const SIDEBAR_BG: &str = "#1a1714";
-const PANEL_BG: &str = "#2b2722";
-const INPUT_BG: &str = "#1f1c18";
-const BORDER: &str = "#3b3530";
-const TEXT: &str = "#eee6db";
-const MUTED: &str = "#9e968a";
-const ACCENT: &str = "#d98a55";
-const SELECTED_BG: &str = "#332d26";
-const ERROR: &str = "#e07055";
-const HOVER_BG: &str = "#2f2a24";
-const WINDOW_RADIUS: f32 = 8.0;
-
-fn color(hex: &str) -> gpui::Rgba {
-    rgb(u32::from_str_radix(hex.trim_start_matches('#'), 16).expect("invalid hex color"))
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ConfigField {
-    ProviderId,
-    Name,
-    BaseUrl,
-    ApiKey,
-    Models,
-}
-
-impl ConfigField {
-    fn id(self) -> &'static str {
-        match self {
-            Self::ProviderId => "config-provider-id",
-            Self::Name => "config-name",
-            Self::BaseUrl => "config-base-url",
-            Self::ApiKey => "config-api-key",
-            Self::Models => "config-models",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Default)]
-struct ProviderForm {
-    provider_id: String,
-    name: String,
-    base_url: String,
-    api_key: String,
-    models: String,
-}
-
-impl ProviderForm {
-    fn from_provider(provider: &ProviderConfig) -> Self {
-        Self {
-            provider_id: provider.id.clone(),
-            name: provider.name.clone().unwrap_or_default(),
-            base_url: provider.base_url.clone().unwrap_or_default(),
-            api_key: provider.api_key.clone(),
-            models: provider.models.join(", "),
-        }
-    }
-
-    fn apply_to(&self, provider: &mut ProviderConfig) {
-        provider.id = self.provider_id.trim().to_string();
-        provider.name = non_empty(&self.name);
-        provider.base_url = non_empty(&self.base_url);
-        provider.api_key = self.api_key.trim().to_string();
-        provider.models = self
-            .models
-            .split(',')
-            .map(str::trim)
-            .filter(|model| !model.is_empty())
-            .map(str::to_string)
-            .collect();
-    }
-
-    fn field_mut(&mut self, field: ConfigField) -> &mut String {
-        match field {
-            ConfigField::ProviderId => &mut self.provider_id,
-            ConfigField::Name => &mut self.name,
-            ConfigField::BaseUrl => &mut self.base_url,
-            ConfigField::ApiKey => &mut self.api_key,
-            ConfigField::Models => &mut self.models,
-        }
-    }
-}
-
-fn non_empty(value: &str) -> Option<String> {
-    let trimmed = value.trim();
-    (!trimmed.is_empty()).then(|| trimmed.to_string())
-}
 
 pub struct AppView {
     config: Config,
@@ -126,28 +39,18 @@ pub struct AppView {
     workspaces: Vec<Workspace>,
     active_workspace: usize,
     db_path: PathBuf,
-    config_path: PathBuf,
     show_config: bool,
-    config_draft: Config,
-    selected_provider: Option<usize>,
-    provider_form: ProviderForm,
-    config_error: Option<String>,
-    config_status: Option<String>,
-    config_provider_id_focus: FocusHandle,
-    config_name_focus: FocusHandle,
-    config_base_url_focus: FocusHandle,
-    config_api_key_focus: FocusHandle,
-    config_models_focus: FocusHandle,
-    catalog: Option<ModelCatalog>,
-    catalog_task: Option<Task<()>>,
-    model_choices: Vec<ModelChoice>,
+    config_panel: Entity<ConfigPanel>,
+    _config_subscription: Subscription,
+    catalog: Option<Arc<ModelCatalog>>,
+    model_choices: Rc<Vec<ModelChoice>>,
     model_selections: HashMap<Uuid, (String, String)>,
     open_model_menu: Option<Uuid>,
     store: SessionStore,
     sessions: Vec<Session>,
     known_sessions: HashSet<Uuid>,
     selected: Option<Uuid>,
-    messages: HashMap<Uuid, Vec<ChatMessage>>,
+    messages: HashMap<Uuid, Rc<Vec<ChatMessage>>>,
     prompts: HashMap<Uuid, String>,
     prompt_focuses: HashMap<Uuid, FocusHandle>,
     scrolls: HashMap<Uuid, ScrollHandle>,
@@ -173,9 +76,29 @@ impl AppView {
         let config_path = config_write_path(global.config.as_deref());
         let store = open_store(&global).map_err(|err| err.to_string())?;
         let catalog_path = db_catalog_path(&global);
-        let catalog = ModelCatalog::load_cache(&catalog_path, Duration::from_secs(24 * 60 * 60));
-        let model_choices = resolve_model_choices(&config, catalog.as_ref(), &global)
-            .map_err(|err| err.to_string())?;
+        let catalog = ModelCatalog::load_cache(&catalog_path, Duration::from_secs(24 * 60 * 60))
+            .map(Arc::new);
+        let model_choices = Rc::new(
+            resolve_model_choices(&config, catalog.as_deref(), &global)
+                .map_err(|err| err.to_string())?,
+        );
+        let model_count = model_choices.len();
+        let config_panel = cx.new(|cx| {
+            ConfigPanel::new(
+                config.clone(),
+                config_path,
+                catalog_path,
+                catalog.clone(),
+                model_count,
+                cx,
+            )
+        });
+        let config_subscription = cx.subscribe(
+            &config_panel,
+            |app, _emitter, event: &ConfigPanelEvent, cx| {
+                app.on_config_panel_event(event, cx);
+            },
+        );
 
         let mut app = Self {
             config,
@@ -183,20 +106,10 @@ impl AppView {
             workspaces,
             active_workspace,
             db_path,
-            config_path,
             show_config: false,
-            config_draft: Config::default(),
-            selected_provider: None,
-            provider_form: ProviderForm::default(),
-            config_error: None,
-            config_status: None,
-            config_provider_id_focus: cx.focus_handle(),
-            config_name_focus: cx.focus_handle(),
-            config_base_url_focus: cx.focus_handle(),
-            config_api_key_focus: cx.focus_handle(),
-            config_models_focus: cx.focus_handle(),
+            config_panel,
+            _config_subscription: config_subscription,
             catalog,
-            catalog_task: None,
             model_choices,
             model_selections: HashMap::new(),
             open_model_menu: None,
@@ -231,27 +144,6 @@ impl AppView {
                 .and_then(|session| session.title.clone())
                 .unwrap_or_default();
         }
-        app.catalog_task = Some(cx.spawn(async move |this, cx| {
-            let loaded = cx
-                .background_spawn(async move {
-                    let runtime = tokio::runtime::Builder::new_current_thread()
-                        .enable_all()
-                        .build()
-                        .ok()?;
-                    let catalog = runtime.block_on(async { ModelCatalog::fetch().await.ok() })?;
-                    let _ = catalog.save_cache(&catalog_path);
-                    Some(catalog)
-                })
-                .await;
-            if let Some(catalog) = loaded {
-                this.update(cx, |app, cx| {
-                    app.catalog = Some(catalog);
-                    app.refresh_model_choices();
-                    cx.notify();
-                })
-                .ok();
-            }
-        }));
         let session_ids: Vec<Uuid> = app.sessions.iter().map(|session| session.id).collect();
         for id in session_ids {
             app.ensure_session_state(id, cx);
@@ -391,7 +283,7 @@ impl AppView {
     fn reload_messages_for(&mut self, id: Uuid) {
         match self.store.load_messages(id) {
             Ok(messages) => {
-                self.messages.insert(id, messages);
+                self.messages.insert(id, Rc::new(messages));
             }
             Err(err) => self.set_status(format!("failed to load messages: {err}")),
         }
@@ -447,9 +339,14 @@ impl AppView {
         cx.notify();
     }
 
-    fn refresh_model_choices(&mut self) {
-        match resolve_model_choices(&self.config, self.catalog.as_ref(), &self.global_args) {
-            Ok(choices) => self.model_choices = choices,
+    fn refresh_model_choices(&mut self, cx: &mut Context<Self>) {
+        match resolve_model_choices(&self.config, self.catalog.as_deref(), &self.global_args) {
+            Ok(choices) => {
+                self.model_choices = Rc::new(choices);
+                let count = self.model_choices.len();
+                let panel = self.config_panel.clone();
+                panel.update(cx, |panel, cx| panel.set_model_count(count, cx));
+            }
             Err(err) => self.set_status(format!("failed to resolve models: {err}")),
         }
     }
@@ -958,90 +855,11 @@ impl AppView {
         }
     }
 
-    fn provider_focus_ref(&self, field: ConfigField) -> &FocusHandle {
-        match field {
-            ConfigField::ProviderId => &self.config_provider_id_focus,
-            ConfigField::Name => &self.config_name_focus,
-            ConfigField::BaseUrl => &self.config_base_url_focus,
-            ConfigField::ApiKey => &self.config_api_key_focus,
-            ConfigField::Models => &self.config_models_focus,
-        }
-    }
-
-    fn focus_config_field(
-        &mut self,
-        field: ConfigField,
-        _: &MouseDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let handle = self.provider_focus_ref(field).clone();
-        window.focus(&handle, cx);
-        cx.notify();
-    }
-
-    fn on_config_field_key(
-        &mut self,
-        field: ConfigField,
-        event: &KeyDownEvent,
-        cx: &mut Context<Self>,
-    ) {
-        let keystroke = &event.keystroke;
-        if is_paste_shortcut(
-            &keystroke.key,
-            keystroke.modifiers.control,
-            keystroke.modifiers.platform,
-        ) {
-            if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                self.provider_form
-                    .field_mut(field)
-                    .push_str(&text.replace(['\n', '\r'], " "));
-            }
-            cx.notify();
-            return;
-        }
-        if keystroke.key == "backspace" {
-            backspace(self.provider_form.field_mut(field));
-            cx.notify();
-            return;
-        }
-        if keystroke.modifiers.control || keystroke.modifiers.platform || keystroke.modifiers.alt {
-            return;
-        }
-        if let Some(text) = keystroke.key_char.as_deref() {
-            insert_char(self.provider_form.field_mut(field), text);
-            cx.notify();
-        }
-    }
-
-    fn load_provider_form(&mut self) {
-        let form = self
-            .selected_provider
-            .and_then(|ix| self.config_draft.providers.get(ix))
-            .map(ProviderForm::from_provider)
-            .unwrap_or_default();
-        self.provider_form = form;
-    }
-
-    fn commit_provider_form(&mut self) {
-        let Some(ix) = self.selected_provider else {
-            return;
-        };
-        let form = self.provider_form.clone();
-        if let Some(provider) = self.config_draft.providers.get_mut(ix) {
-            form.apply_to(provider);
-        }
-    }
-
     fn open_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_config = true;
-        self.config_draft = self.config.clone();
-        self.config_error = None;
-        self.config_status = None;
-        self.selected_provider = (!self.config_draft.providers.is_empty()).then_some(0);
-        self.load_provider_form();
-        let handle = self.provider_focus_ref(ConfigField::ProviderId).clone();
-        window.focus(&handle, cx);
+        let config = self.config.clone();
+        let panel = self.config_panel.clone();
+        panel.update(cx, |panel, cx| panel.open(&config, window, cx));
         cx.notify();
     }
 
@@ -1054,986 +872,148 @@ impl AppView {
         }
     }
 
-    fn select_provider_editor(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.commit_provider_form();
-        if ix >= self.config_draft.providers.len() {
-            return;
-        }
-        self.selected_provider = Some(ix);
-        self.load_provider_form();
-        self.config_error = None;
-        self.config_status = None;
-        let handle = self.provider_focus_ref(ConfigField::ProviderId).clone();
-        window.focus(&handle, cx);
-        cx.notify();
-    }
-
-    fn add_provider(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.commit_provider_form();
-        let ix = self.config_draft.providers.len();
-        self.config_draft.providers.push(ProviderConfig {
-            id: String::new(),
-            name: None,
-            api_key: String::new(),
-            base_url: None,
-            models: Vec::new(),
-        });
-        self.selected_provider = Some(ix);
-        self.provider_form = ProviderForm::default();
-        self.config_error = None;
-        self.config_status = None;
-        let handle = self.provider_focus_ref(ConfigField::ProviderId).clone();
-        window.focus(&handle, cx);
-        cx.notify();
-    }
-
-    fn delete_provider(&mut self, cx: &mut Context<Self>) {
-        let Some(ix) = self.selected_provider else {
-            return;
-        };
-        if ix >= self.config_draft.providers.len() {
-            return;
-        }
-        self.config_draft.providers.remove(ix);
-        self.selected_provider = if self.config_draft.providers.is_empty() {
-            None
-        } else {
-            Some(ix.min(self.config_draft.providers.len() - 1))
-        };
-        self.load_provider_form();
-        self.config_error = None;
-        self.config_status = None;
-        cx.notify();
-    }
-
-    fn save_providers(&mut self, cx: &mut Context<Self>) {
-        self.commit_provider_form();
-        if let Some(ix) = self
-            .config_draft
-            .providers
-            .iter()
-            .position(|provider| provider.id.trim().is_empty())
-        {
-            self.config_error = Some(format!("Provider {} needs an id", ix + 1));
-            self.config_status = None;
-            cx.notify();
-            return;
-        }
-        let mut seen = HashSet::new();
-        if let Some(duplicate) = self
-            .config_draft
-            .providers
-            .iter()
-            .map(|provider| provider.id.trim().to_string())
-            .find(|id| !seen.insert(id.clone()))
-        {
-            self.config_error = Some(format!("Duplicate provider id: {duplicate}"));
-            self.config_status = None;
-            cx.notify();
-            return;
-        }
-        let json = match serde_json::to_string_pretty(&self.config_draft) {
-            Ok(json) => json,
-            Err(err) => {
-                self.config_error = Some(format!("failed to serialize config: {err}"));
-                self.config_status = None;
+    fn on_config_panel_event(&mut self, event: &ConfigPanelEvent, cx: &mut Context<Self>) {
+        match event {
+            ConfigPanelEvent::Closed => {
+                self.show_config = false;
                 cx.notify();
-                return;
             }
-        };
-        let write = (|| -> Result<(), String> {
-            if let Some(parent) = self
-                .config_path
-                .parent()
-                .filter(|parent| !parent.as_os_str().is_empty())
-            {
-                fs::create_dir_all(parent)
-                    .map_err(|err| format!("failed to create {}: {err}", parent.display()))?;
+            ConfigPanelEvent::ConfigSaved(config) => {
+                self.config = config.clone();
+                self.refresh_model_choices(cx);
+                cx.notify();
             }
-            fs::write(&self.config_path, format!("{json}\n"))
-                .map_err(|err| format!("failed to write {}: {err}", self.config_path.display()))
-        })();
-        if let Err(err) = write {
-            self.config_error = Some(err);
-            self.config_status = None;
-            cx.notify();
-            return;
+            ConfigPanelEvent::CatalogChanged(catalog) => {
+                self.catalog = Some(catalog.clone());
+                self.refresh_model_choices(cx);
+                cx.notify();
+            }
         }
-        self.config = self.config_draft.clone();
-        self.refresh_model_choices();
-        self.config_error = None;
-        self.config_status = Some(format!("Saved providers to {}", self.config_path.display()));
-        cx.notify();
     }
 
-    fn render_config_field(
-        &self,
-        label: &str,
-        hint: &str,
-        value: &str,
-        field: ConfigField,
-        focus: &FocusHandle,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
-        let focused = focus.is_focused(window);
-        div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(color(MUTED))
-                    .child(label.to_string()),
-            )
-            .child(
-                div()
-                    .id(field.id())
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .bg(color(INPUT_BG))
-                    .border_1()
-                    .border_color(color(if focused { ACCENT } else { BORDER }))
-                    .cursor(CursorStyle::IBeam)
-                    .track_focus(focus)
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, event, window, cx| {
-                            this.focus_config_field(field, event, window, cx)
-                        }),
-                    )
-                    .on_key_down(cx.listener(move |this, event, _, cx| {
-                        this.on_config_field_key(field, event, cx)
-                    }))
-                    .child(if value.is_empty() {
-                        div()
-                            .text_xs()
-                            .text_color(color(MUTED))
-                            .child(hint.to_string())
-                    } else {
-                        div().text_xs().text_color(color(TEXT)).child(format!(
-                            "{}{}",
-                            value,
-                            if focused { "▌" } else { "" }
-                        ))
-                    }),
-            )
-            .into_any_element()
-    }
-
-    fn render_config_panel(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let providers = self.config_draft.providers.clone();
-        let selected = self.selected_provider;
-        let form = self.provider_form.clone();
-        let error = self.config_error.clone();
-        let status = self.config_status.clone();
-        let config_path = self.config_path.display().to_string();
-        let model_count = self.model_choices.len();
-
-        div()
-            .flex_1()
-            .min_w(px(0.))
-            .h_full()
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .h(px(38.))
-                    .flex_none()
-                    .px_4()
-                    .bg(color(SIDEBAR_BG))
-                    .border_b_1()
-                    .border_color(color(BORDER))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_3()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(color(TEXT))
-                                    .child("Providers & models"),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(color(MUTED))
-                                    .child(format!("{model_count} models available")),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("close-config")
-                            .px_3()
-                            .py_1()
-                            .rounded_md()
-                            .bg(color(SELECTED_BG))
-                            .text_xs()
-                            .text_color(color(TEXT))
-                            .cursor_pointer()
-                            .hover(|style| style.bg(color(HOVER_BG)))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.show_config = false;
-                                cx.notify();
-                            }))
-                            .child("Done"),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h(px(0.))
-                    .child(
-                        div()
-                            .w(px(240.))
-                            .h_full()
-                            .flex_none()
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .p_3()
-                            .border_r_1()
-                            .border_color(color(BORDER))
-                            .child(
-                                div()
-                                    .id("provider-list")
-                                    .flex_1()
-                                    .min_h(px(0.))
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1()
-                                    .overflow_y_scroll()
-                                    .when(providers.is_empty(), |this| {
-                                        this.child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(color(MUTED))
-                                                .child("No providers configured"),
-                                        )
-                                    })
-                                    .children(providers.iter().enumerate().map(
-                                        |(ix, provider)| {
-                                            let active = selected == Some(ix);
-                                            let id_label = if provider.id.trim().is_empty() {
-                                                "(new provider)".to_string()
-                                            } else {
-                                                provider.id.clone()
-                                            };
-                                            let label = provider
-                                                .name
-                                                .clone()
-                                                .filter(|name| !name.trim().is_empty())
-                                                .unwrap_or(id_label);
-                                            let model_label = if provider.models.is_empty() {
-                                                "catalog models".to_string()
-                                            } else {
-                                                format!("{} models", provider.models.len())
-                                            };
-                                            div()
-                                                .id(("provider-item", ix))
-                                                .px_2()
-                                                .py_2()
-                                                .rounded_md()
-                                                .cursor_pointer()
-                                                .bg(color(if active {
-                                                    SELECTED_BG
-                                                } else {
-                                                    SIDEBAR_BG
-                                                }))
-                                                .hover(|style| style.bg(color(HOVER_BG)))
-                                                .on_click(cx.listener(
-                                                    move |this, _, window, cx| {
-                                                        this.select_provider_editor(ix, window, cx)
-                                                    },
-                                                ))
-                                                .child(
-                                                    div()
-                                                        .flex()
-                                                        .flex_col()
-                                                        .gap_1()
-                                                        .child(
-                                                            div()
-                                                                .text_xs()
-                                                                .text_color(color(if active {
-                                                                    TEXT
-                                                                } else {
-                                                                    MUTED
-                                                                }))
-                                                                .text_ellipsis()
-                                                                .child(label),
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .text_xs()
-                                                                .text_color(color(MUTED))
-                                                                .text_ellipsis()
-                                                                .child(model_label),
-                                                        ),
-                                                )
-                                        },
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .id("add-provider")
-                                    .px_2()
-                                    .py_2()
-                                    .rounded_md()
-                                    .border_1()
-                                    .border_color(color(BORDER))
-                                    .text_xs()
-                                    .text_color(color(ACCENT))
-                                    .cursor_pointer()
-                                    .hover(|style| style.bg(color(HOVER_BG)))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.add_provider(window, cx);
-                                    }))
-                                    .child("+ Add provider"),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(color(MUTED))
-                                    .text_ellipsis()
-                                    .child(config_path),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("config-form")
-                            .flex_1()
-                            .min_w(px(0.))
-                            .h_full()
-                            .flex()
-                            .flex_col()
-                            .gap_3()
-                            .p_4()
-                            .overflow_y_scroll()
-                            .when_some(error, |this, error| {
-                                this.child(
-                                    div()
-                                        .px_3()
-                                        .py_2()
-                                        .rounded_md()
-                                        .bg(color("#4a2a1e"))
-                                        .text_color(color(ERROR))
-                                        .text_xs()
-                                        .child(error),
-                                )
-                            })
-                            .when_some(status, |this, status| {
-                                this.child(
-                                    div()
-                                        .px_3()
-                                        .py_2()
-                                        .rounded_md()
-                                        .bg(color(SELECTED_BG))
-                                        .text_color(color(ACCENT))
-                                        .text_xs()
-                                        .child(status),
-                                )
-                            })
-                            .when(selected.is_none(), |this| {
-                                this.child(
-                                    div()
-                                        .text_sm()
-                                        .text_color(color(MUTED))
-                                        .child("Add a provider to configure models."),
-                                )
-                            })
-                            .when(selected.is_some(), |this| {
-                                this.child(self.render_config_field(
-                                    "Provider ID",
-                                    "openrouter, ollama, or a custom id",
-                                    &form.provider_id,
-                                    ConfigField::ProviderId,
-                                    &self.config_provider_id_focus,
-                                    window,
-                                    cx,
-                                ))
-                                .child(self.render_config_field(
-                                    "Display name (optional)",
-                                    "OpenRouter",
-                                    &form.name,
-                                    ConfigField::Name,
-                                    &self.config_name_focus,
-                                    window,
-                                    cx,
-                                ))
-                                .child(self.render_config_field(
-                                    "Base URL (optional)",
-                                    "filled from models.dev catalog or provider default",
-                                    &form.base_url,
-                                    ConfigField::BaseUrl,
-                                    &self.config_base_url_focus,
-                                    window,
-                                    cx,
-                                ))
-                                .child(self.render_config_field(
-                                    "API key (optional if env var is set)",
-                                    "sk-...",
-                                    &form.api_key,
-                                    ConfigField::ApiKey,
-                                    &self.config_api_key_focus,
-                                    window,
-                                    cx,
-                                ))
-                                .child(self.render_config_field(
-                                    "Models (comma separated, empty uses catalog)",
-                                    "anthropic/claude-sonnet-4, openai/gpt-4.1",
-                                    &form.models,
-                                    ConfigField::Models,
-                                    &self.config_models_focus,
-                                    window,
-                                    cx,
-                                ))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .pt_2()
-                                        .child(
-                                            div()
-                                                .id("save-providers")
-                                                .px_3()
-                                                .py_2()
-                                                .rounded_md()
-                                                .bg(color(ACCENT))
-                                                .text_color(color("#1a1714"))
-                                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                                .text_xs()
-                                                .cursor_pointer()
-                                                .hover(|style| style.bg(color("#e39a66")))
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.save_providers(cx);
-                                                }))
-                                                .child("Save"),
-                                        )
-                                        .child(
-                                            div()
-                                                .id("delete-provider")
-                                                .px_3()
-                                                .py_2()
-                                                .rounded_md()
-                                                .border_1()
-                                                .border_color(color(BORDER))
-                                                .text_xs()
-                                                .text_color(color(ERROR))
-                                                .cursor_pointer()
-                                                .hover(|style| style.bg(color("#4a2a1e")))
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.delete_provider(cx);
-                                                }))
-                                                .child("Delete provider"),
-                                        ),
-                                )
-                            }),
-                    ),
-            )
-    }
-
-    fn render_titlebar(&self) -> impl IntoElement {
-        let control = |id: &'static str, glyph: &'static str, hover_bg: &str, danger: bool| {
-            div()
-                .id(id)
-                .flex()
-                .items_center()
-                .justify_center()
-                .w(px(42.))
-                .h_full()
-                .cursor_pointer()
-                .text_color(color(if danger { TEXT } else { MUTED }))
-                .hover(move |style| style.bg(color(hover_bg)).text_color(color(TEXT)))
-                .child(glyph)
-        };
-
-        div()
-            .flex()
-            .items_center()
-            .h(px(38.))
-            .flex_none()
-            .bg(color(SIDEBAR_BG))
-            .border_b_1()
-            .border_color(color(BORDER))
-            .rounded_tl(px(WINDOW_RADIUS))
-            .rounded_tr(px(WINDOW_RADIUS))
-            .child(
-                div()
-                    .id("titlebar-drag")
-                    .flex_1()
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .px_4()
-                    .on_mouse_down(MouseButton::Left, |_, window, _| {
-                        window.start_window_move();
-                    })
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .text_color(color(ACCENT))
-                            .child("GENKAI"),
-                    )
-                    .child(div().text_xs().text_color(color(MUTED)).child("·"))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(color(MUTED))
-                            .text_ellipsis()
-                            .child(
-                                self.current_workspace()
-                                    .map(|workspace| workspace.working_dir.display().to_string())
-                                    .unwrap_or_default(),
-                            ),
-                    ),
-            )
-            .child(
-                control("window-minimize", "–", HOVER_BG, false)
-                    .on_click(|_, window, _| window.minimize_window()),
-            )
-            .child(
-                control("window-maximize", "□", HOVER_BG, false)
-                    .on_click(|_, window, _| window.zoom_window()),
-            )
-            .child(
-                control("window-close", "✕", "#4a2a1e", true).on_click(|_, window, cx| {
-                    window.remove_window();
-                    cx.quit();
-                }),
-            )
-    }
-
-    fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_sidebar(&self, cx: &mut Context<Self>) -> Sidebar {
         let selected = self.selected;
         let active_workspace = self.current_workspace();
         let workspace_id = active_workspace.and_then(|workspace| workspace.id.clone());
         let workspace_name = active_workspace
             .map(|workspace| workspace.name.clone())
             .unwrap_or_else(|| "local".to_string());
-        let sessions: Vec<Session> = self
+        let sessions: Vec<SidebarSession> = self
             .sessions
             .iter()
             .filter(|session| session.workspace_id == workspace_id)
-            .cloned()
+            .map(|session| {
+                let id = session.id;
+                let raw_id = id.to_string();
+                SidebarSession {
+                    id,
+                    title: session
+                        .title
+                        .clone()
+                        .unwrap_or_else(|| "(untitled)".to_string()),
+                    short_id: raw_id[..8.min(raw_id.len())].to_string(),
+                    running: self.running.contains_key(&id),
+                    error: self.errors.contains_key(&id),
+                }
+            })
             .collect();
-        let running: Vec<Uuid> = self.running.keys().copied().collect();
-        let errored: Vec<Uuid> = self.errors.keys().copied().collect();
-        let running_count = running.len();
-
-        div()
-            .flex()
-            .flex_col()
-            .w(gpui::px(244.))
-            .h_full()
-            .flex_none()
-            .bg(color(SIDEBAR_BG))
-            .border_r_1()
-            .border_color(color(BORDER))
-            .rounded_bl(px(WINDOW_RADIUS))
-            .p_3()
-            .gap_3()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(color(TEXT))
-                                    .child("chat"),
-                            )
-                            .child(div().text_xs().text_color(color(MUTED)).child("⌄")),
-                    )
-                    .child(
-                        div()
-                            .id("new-session")
-                            .px_2()
-                            .py_1()
-                            .rounded_md()
-                            .bg(color(SELECTED_BG))
-                            .text_color(color(ACCENT))
-                            .text_xs()
-                            .cursor_pointer()
-                            .hover(|style| style.bg(color(HOVER_BG)))
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.new_session(window, cx)),
-                            )
-                            .child("+ Thread"),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .text_xs()
-                    .text_color(color(MUTED))
-                    .child(
-                        div()
-                            .px_2()
-                            .py_1()
-                            .rounded_md()
-                            .border_1()
-                            .border_color(color(BORDER))
-                            .text_ellipsis()
-                            .child(workspace_name),
-                    )
-                    .child(div().child(if running_count > 0 {
-                        format!("{} sessions · {running_count} running", sessions.len())
-                    } else {
-                        format!("{} sessions", sessions.len())
-                    })),
-            )
-            .child(
-                div()
-                    .id("sessions")
-                    .flex_1()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .min_h(px(0.))
-                    .overflow_y_scroll()
-                    .when(sessions.is_empty(), |this| {
-                        this.child(
-                            div()
-                                .text_sm()
-                                .text_color(color(MUTED))
-                                .child("No sessions yet"),
-                        )
-                    })
-                    .children(sessions.iter().enumerate().map(|(ix, session)| {
-                        let id = session.id;
-                        let is_selected = selected == Some(id);
-                        let is_running = running.contains(&id);
-                        let has_error = errored.contains(&id);
-                        let marker_color = if is_running || is_selected {
-                            ACCENT
-                        } else if has_error {
-                            ERROR
-                        } else {
-                            MUTED
-                        };
-                        let title = session
-                            .title
-                            .clone()
-                            .unwrap_or_else(|| "(untitled)".to_string());
-                        let short_id = id.to_string();
-                        let short_id = &short_id[..8.min(short_id.len())];
-
-                        div()
-                            .id(("session", ix))
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .px_2()
-                            .py_2()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .bg(color(if is_selected { SELECTED_BG } else { SIDEBAR_BG }))
-                            .hover(|style| style.bg(color(HOVER_BG)))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.select_session(id, window, cx);
-                            }))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(color(marker_color))
-                                    .child(if is_running { "●" } else { "◆" }),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.))
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .text_ellipsis()
-                                            .text_color(color(if is_selected {
-                                                TEXT
-                                            } else {
-                                                MUTED
-                                            }))
-                                            .child(title),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(color(if has_error {
-                                                ERROR
-                                            } else {
-                                                MUTED
-                                            }))
-                                            .child(if is_running {
-                                                format!("{short_id} · running")
-                                            } else if has_error {
-                                                format!("{short_id} · failed")
-                                            } else {
-                                                short_id.to_string()
-                                            }),
-                                    ),
-                            )
-                    })),
-            )
-            .when(self.selected.is_some(), |this| {
-                this.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .pt_2()
-                        .border_t_1()
-                        .border_color(color(BORDER))
-                        .child(
-                            div()
-                                .id("rename-input")
-                                .px_2()
-                                .py_1()
-                                .rounded_md()
-                                .bg(color(INPUT_BG))
-                                .border_1()
-                                .border_color(color(BORDER))
-                                .text_xs()
-                                .cursor(CursorStyle::IBeam)
-                                .track_focus(&self.rename_focus)
-                                .on_mouse_down(MouseButton::Left, cx.listener(Self::focus_rename))
-                                .on_key_down(cx.listener(Self::on_rename_key))
-                                .child(if self.rename.is_empty() {
-                                    div().text_color(color(MUTED)).child("Rename...")
-                                } else {
-                                    div().text_color(color(TEXT)).child(self.rename.clone())
-                                }),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .id("rename-session")
-                                        .px_2()
-                                        .py_1()
-                                        .rounded_md()
-                                        .bg(color(SELECTED_BG))
-                                        .text_color(color(TEXT))
-                                        .text_xs()
-                                        .cursor_pointer()
-                                        .hover(|style| style.bg(color(HOVER_BG)))
-                                        .on_click(
-                                            cx.listener(|this, _, _, cx| this.rename_selected(cx)),
-                                        )
-                                        .child("Rename"),
-                                )
-                                .child(
-                                    div()
-                                        .id("delete-session")
-                                        .px_2()
-                                        .py_1()
-                                        .rounded_md()
-                                        .text_color(color(ERROR))
-                                        .text_xs()
-                                        .cursor_pointer()
-                                        .hover(|style| style.bg(color("#4a2a1e")))
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.delete_selected(window, cx)
-                                        }))
-                                        .child("Delete"),
-                                ),
-                        ),
-                )
-            })
-            .when_some(self.status.clone(), |this, status| {
-                this.child(
-                    div()
-                        .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .bg(color("#4a2a1e"))
-                        .text_color(color(ERROR))
-                        .text_xs()
-                        .child(status),
-                )
-            })
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .pt_2()
-                    .border_t_1()
-                    .border_color(color(BORDER))
-                    .child(
-                        div()
-                            .id("open-config")
-                            .px_2()
-                            .py_2()
-                            .rounded_md()
-                            .border_1()
-                            .border_color(color(BORDER))
-                            .text_xs()
-                            .text_color(color(if self.show_config { ACCENT } else { TEXT }))
-                            .cursor_pointer()
-                            .hover(|style| style.bg(color(HOVER_BG)))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.toggle_config(window, cx);
-                            }))
-                            .child("⚙ Providers & models"),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(color(MUTED))
-                            .text_ellipsis()
-                            .child(format!("{} models configured", self.model_choices.len())),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(color(MUTED))
-                            .text_ellipsis()
-                            .child(self.db_path.display().to_string()),
-                    ),
-            )
+        let weak = cx.weak_entity();
+        Sidebar::new(
+            selected,
+            workspace_name,
+            sessions,
+            self.running.len(),
+            self.rename.clone(),
+            self.status.clone(),
+            self.show_config,
+            self.model_choices.len(),
+            self.db_path.display().to_string(),
+            self.rename_focus.clone(),
+        )
+        .on_new_session({
+            let weak = weak.clone();
+            move |_, window, cx| {
+                let _ = weak.update(cx, |app, cx| app.new_session(window, cx));
+            }
+        })
+        .on_select_session({
+            let weak = weak.clone();
+            move |id, window, cx| {
+                let _ = weak.update(cx, |app, cx| app.select_session(id, window, cx));
+            }
+        })
+        .on_rename({
+            let weak = weak.clone();
+            move |_, _, cx| {
+                let _ = weak.update(cx, |app, cx| app.rename_selected(cx));
+            }
+        })
+        .on_delete({
+            let weak = weak.clone();
+            move |_, window, cx| {
+                let _ = weak.update(cx, |app, cx| app.delete_selected(window, cx));
+            }
+        })
+        .on_toggle_config({
+            let weak = weak.clone();
+            move |_, window, cx| {
+                let _ = weak.update(cx, |app, cx| app.toggle_config(window, cx));
+            }
+        })
+        .on_rename_focus({
+            let weak = weak.clone();
+            move |event, window, cx| {
+                let _ = weak.update(cx, |app, cx| app.focus_rename(event, window, cx));
+            }
+        })
+        .on_rename_key({
+            let weak = weak.clone();
+            move |event, window, cx| {
+                let _ = weak.update(cx, |app, cx| app.on_rename_key(event, window, cx));
+            }
+        })
     }
 
-    fn render_workspace(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_workspace(&self, window: &Window, cx: &mut Context<Self>) -> WorkspaceView {
         let columns = self
             .current_workspace()
             .map(|workspace| workspace.columns.clone())
             .unwrap_or_default();
-        let sessions: Vec<Session> = columns
+        let columns: Vec<gpui::AnyElement> = columns
             .iter()
-            .filter_map(|id| {
-                self.sessions
-                    .iter()
-                    .find(|session| session.id == *id)
-                    .cloned()
+            .enumerate()
+            .filter_map(|(ix, id)| {
+                let session = self.sessions.iter().find(|session| session.id == *id)?;
+                Some(
+                    self.render_session_column(ix, session, window, cx)
+                        .into_any_element(),
+                )
             })
             .collect();
-        let workspaces: Vec<(usize, String, bool)> = self
+        let workspaces: Vec<WorkspaceTab> = self
             .workspaces
             .iter()
             .enumerate()
-            .map(|(ix, workspace)| (ix, workspace.name.clone(), ix == self.active_workspace))
+            .map(|(ix, workspace)| WorkspaceTab {
+                ix,
+                name: workspace.name.clone(),
+                active: ix == self.active_workspace,
+            })
             .collect();
-
-        div()
-            .flex_1()
-            .min_w(px(0.))
-            .h_full()
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .id("workspace-tabs")
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .h(px(38.))
-                    .flex_none()
-                    .px_3()
-                    .bg(color(SIDEBAR_BG))
-                    .border_b_1()
-                    .border_color(color(BORDER))
-                    .children(workspaces.into_iter().map(|(ix, name, active)| {
-                        div()
-                            .id(("workspace-tab", ix))
-                            .px_3()
-                            .py_1()
-                            .rounded_md()
-                            .text_xs()
-                            .cursor_pointer()
-                            .bg(color(if active { SELECTED_BG } else { INPUT_BG }))
-                            .border_1()
-                            .border_color(color(if active { ACCENT } else { BORDER }))
-                            .text_color(color(if active { TEXT } else { MUTED }))
-                            .hover(|style| style.bg(color(HOVER_BG)).text_color(color(TEXT)))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.switch_workspace(ix, window, cx);
-                            }))
-                            .child(name)
-                    }))
-                    .when(self.workspaces.len() == 1, |this| {
-                        this.child(div().ml_2().text_xs().text_color(color(MUTED)))
-                    }),
-            )
-            .child(
-                div()
-                    .id("workspace")
-                    .flex_1()
-                    .min_h(px(0.))
-                    .min_w(px(0.))
-                    .flex()
-                    .flex_row()
-                    .overflow_x_scroll()
-                    .track_scroll(&self.columns_scroll)
-                    .when(sessions.is_empty(), |this| {
-                        this.child(
-                            div()
-                                .flex_1()
-                                .h_full()
-                                .flex()
-                                .flex_col()
-                                .items_center()
-                                .justify_center()
-                                .gap_3()
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .text_color(color(TEXT))
-                                        .child("No open agents"),
-                                )
-                                .child(
-                                    div().text_xs().text_color(color(MUTED)).child(
-                                        "Open a session from the sidebar or start a new agent.",
-                                    ),
-                                )
-                                .child(
-                                    div()
-                                        .id("empty-new-session")
-                                        .px_3()
-                                        .py_2()
-                                        .rounded_md()
-                                        .bg(color(ACCENT))
-                                        .text_color(color("#1a1714"))
-                                        .text_xs()
-                                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                                        .cursor_pointer()
-                                        .hover(|style| style.bg(color("#e39a66")))
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.new_session(window, cx)
-                                        }))
-                                        .child("+ New agent"),
-                                ),
-                        )
-                    })
-                    .children(
-                        sessions.iter().enumerate().map(|(ix, session)| {
-                            self.render_session_column(ix, session, window, cx)
-                        }),
-                    ),
-            )
+        let weak = cx.weak_entity();
+        WorkspaceView::new(workspaces, columns, self.columns_scroll.clone())
+            .on_switch_workspace({
+                let weak = weak.clone();
+                move |ix, window, cx| {
+                    let _ = weak.update(cx, |app, cx| app.switch_workspace(ix, window, cx));
+                }
+            })
+            .on_new_session({
+                let weak = weak.clone();
+                move |_, window, cx| {
+                    let _ = weak.update(cx, |app, cx| app.new_session(window, cx));
+                }
+            })
     }
 
     fn render_session_column(
@@ -2042,7 +1022,7 @@ impl AppView {
         session: &Session,
         window: &Window,
         cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
+    ) -> SessionColumn {
         let id = session.id;
         let is_selected = self.selected == Some(id);
         let is_running = self.running.contains_key(&id);
@@ -2076,426 +1056,105 @@ impl AppView {
             "idle"
         };
         let marker_color = if is_running || is_selected {
-            ACCENT
+            theme::ACCENT
         } else if error.is_some() {
-            ERROR
+            theme::ERROR
         } else {
-            MUTED
+            theme::MUTED
         };
-        div()
-            .id(("column", ix))
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w(px(500.))
-            .h_full()
-            .border_r_1()
-            .border_color(color(BORDER))
-            .when(is_selected, |this| this.bg(color("#26221f")))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, window, cx| {
-                    this.activate_column(id, window, cx);
-                }),
-            )
-            .child(
-                div()
-                    .id(("column-header", ix))
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .px_3()
-                    .py_2()
-                    .bg(color(PANEL_BG))
-                    .border_b_1()
-                    .border_color(color(BORDER))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(color(marker_color))
-                            .child(if is_running { "●" } else { "◆" }),
-                    )
-                    .child(
-                        div()
-                            .id(("column-title", ix))
-                            .flex()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .items_center()
-                            .gap_2()
-                            .px_1()
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.select_session(id, window, cx);
-                            }))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.))
-                                    .px_2()
-                                    .py_1()
-                                    .rounded_md()
-                                    .bg(color(SELECTED_BG))
-                                    .text_sm()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(color(TEXT))
-                                    .text_ellipsis()
-                                    .child(title),
-                            )
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .text_xs()
-                                    .text_color(color(MUTED))
-                                    .child(format!("· {short_id}")),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .px_2()
-                            .py_1()
-                            .rounded_md()
-                            .border_1()
-                            .border_color(color(marker_color))
-                            .text_xs()
-                            .text_color(color(marker_color))
-                            .child(state),
-                    )
-                    .child(
-                        div()
-                            .id(("move-left", ix))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .w(px(22.))
-                            .h(px(22.))
-                            .rounded_md()
-                            .text_xs()
-                            .text_color(color(MUTED))
-                            .cursor_pointer()
-                            .hover(|style| style.bg(color(SELECTED_BG)).text_color(color(TEXT)))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.move_column(id, -1, cx);
-                            }))
-                            .child("‹"),
-                    )
-                    .child(
-                        div()
-                            .id(("move-right", ix))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .w(px(22.))
-                            .h(px(22.))
-                            .rounded_md()
-                            .text_xs()
-                            .text_color(color(MUTED))
-                            .cursor_pointer()
-                            .hover(|style| style.bg(color(SELECTED_BG)).text_color(color(TEXT)))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.move_column(id, 1, cx);
-                            }))
-                            .child("›"),
-                    )
-                    .child(
-                        div()
-                            .id(("close-column", ix))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .w(px(22.))
-                            .h(px(22.))
-                            .rounded_md()
-                            .text_xs()
-                            .text_color(color(MUTED))
-                            .cursor_pointer()
-                            .hover(|style| style.bg(color("#4a2a1e")).text_color(color(ERROR)))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.close_column(id, window, cx);
-                            }))
-                            .child("✕"),
-                    ),
-            )
-            .child(
-                div()
-                    .id(("messages", ix))
-                    .flex_1()
-                    .min_h(px(0.))
-                    .overflow_y_scroll()
-                    .track_scroll(&scroll)
-                    .flex()
-                    .flex_col()
-                    .gap_4()
-                    .p_4()
-                    .when(messages.is_empty(), |this| {
-                        this.child(
-                            div()
-                                .flex_1()
-                                .flex()
-                                .flex_col()
-                                .items_center()
-                                .justify_center()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .text_color(color(TEXT))
-                                        .child("Start a conversation with the agent"),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(color(MUTED))
-                                        .child("Prompts appear here as a running transcript."),
-                                ),
-                        )
-                    })
-                    .children(visible_messages(&messages).map(render_message_bubble)),
-            )
-            .child(
-                self.render_column_composer(
-                    ix, id, &prompt, &focus, focused, error, is_running, cx,
-                ),
-            )
-            .into_any_element()
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn render_column_composer(
-        &self,
-        ix: usize,
-        id: Uuid,
-        prompt: &str,
-        focus: &FocusHandle,
-        focused: bool,
-        error: Option<String>,
-        busy: bool,
-        cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
         let current_model = self.selected_model(id).cloned();
-        let model_label = current_model
-            .as_ref()
-            .map(ModelChoice::label)
-            .unwrap_or_else(|| "No model configured".to_string());
-        let menu_open = self.open_model_menu == Some(id);
         let model_choices = self.model_choices.clone();
+        let menu_open = self.open_model_menu == Some(id);
+        let weak = cx.weak_entity();
 
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .px_3()
-            .pt_3()
-            .pb_2()
-            .border_t_1()
-            .border_color(color(BORDER))
-            .bg(color(PANEL_BG))
-            .when(menu_open, |this| {
-                this.child(
-                    div()
-                        .id(("model-menu", ix))
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .max_h(px(220.))
-                        .overflow_y_scroll()
-                        .p_2()
-                        .rounded_md()
-                        .bg(color(INPUT_BG))
-                        .border_1()
-                        .border_color(color(BORDER))
-                        .when(model_choices.is_empty(), |this| {
-                            this.child(
-                                div()
-                                    .px_2()
-                                    .py_1()
-                                    .text_xs()
-                                    .text_color(color(MUTED))
-                                    .child("No models configured"),
-                            )
-                        })
-                        .children(model_choices.iter().enumerate().map(|(mi, choice)| {
-                            let provider_id = choice.provider_id.clone();
-                            let model = choice.model.clone();
-                            let is_current = current_model.as_ref().is_some_and(|current| {
-                                current.provider_id == choice.provider_id
-                                    && current.model == choice.model
-                            });
-                            div()
-                                .id(("model-option", mi))
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .px_2()
-                                .py_1()
-                                .rounded_md()
-                                .cursor_pointer()
-                                .when(is_current, |style| style.bg(color(SELECTED_BG)))
-                                .hover(|style| style.bg(color(HOVER_BG)))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.select_model(id, &provider_id, &model, cx);
-                                }))
-                                .child(
-                                    div()
-                                        .flex_none()
-                                        .text_xs()
-                                        .text_color(color(if is_current { ACCENT } else { MUTED }))
-                                        .child(if is_current { "●" } else { "○" }),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_1()
-                                        .min_w(px(0.))
-                                        .flex_col()
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(color(TEXT))
-                                                .text_ellipsis()
-                                                .child(choice.label()),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(color(MUTED))
-                                                .text_ellipsis()
-                                                .child(choice.sublabel()),
-                                        ),
-                                )
-                        })),
-                )
-            })
-            .child(
-                div()
-                    .id(("model-selector", ix))
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
-                    .bg(color(INPUT_BG))
-                    .border_1()
-                    .border_color(color(BORDER))
-                    .cursor_pointer()
-                    .hover(|style| style.bg(color(HOVER_BG)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.toggle_model_menu(id, cx);
-                    }))
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_xs()
-                            .text_color(color(MUTED))
-                            .child("model"),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .text_xs()
-                            .text_ellipsis()
-                            .text_color(color(if current_model.is_some() { TEXT } else { ERROR }))
-                            .child(model_label),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_xs()
-                            .text_color(color(MUTED))
-                            .child(if menu_open { "▴" } else { "▾" }),
-                    ),
-            )
-            .when_some(error, |this, error| {
-                this.child(
-                    div()
-                        .px_3()
-                        .py_2()
-                        .rounded_md()
-                        .bg(color("#4a2a1e"))
-                        .text_color(color(ERROR))
-                        .text_xs()
-                        .child(error),
-                )
-            })
-            .child(
-                div()
-                    .flex()
-                    .items_end()
-                    .gap_2()
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .bg(color(INPUT_BG))
-                    .border_1()
-                    .border_color(color(if focused { ACCENT } else { BORDER }))
-                    .child(
-                        div()
-                            .id(("prompt-input", ix))
-                            .flex_1()
-                            .min_w(px(0.))
-                            .min_h(px(24.))
-                            .max_h(px(160.))
-                            .overflow_y_scroll()
-                            .cursor(CursorStyle::IBeam)
-                            .track_focus(focus)
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, event, window, cx| {
-                                    this.focus_prompt_for(id, event, window, cx)
-                                }),
-                            )
-                            .on_key_down(cx.listener(move |this, event, window, cx| {
-                                this.on_prompt_key_for(id, event, window, cx)
-                            }))
-                            .child(if prompt.is_empty() {
-                                div()
-                                    .text_color(color(MUTED))
-                                    .child("Send a prompt to this agent...")
-                            } else {
-                                div().text_color(color(TEXT)).child(format!(
-                                    "{}{}",
-                                    prompt,
-                                    if focused { "▌" } else { "" }
-                                ))
-                            }),
-                    )
-                    .child(
-                        div()
-                            .id(("send-prompt", ix))
-                            .px_3()
-                            .py_1()
-                            .rounded_md()
-                            .flex_none()
-                            .bg(color(if busy { "#3a342d" } else { ACCENT }))
-                            .text_color(color(if busy { MUTED } else { "#1a1714" }))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_xs()
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.send_session(id, window, cx)
-                            }))
-                            .child(if busy { "Running..." } else { "Send" }),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .text_xs()
-                    .text_color(color(MUTED))
-                    .child("Enter to send · Shift+Enter newline"),
-            )
-            .into_any_element()
+        SessionColumn::new(
+            ix,
+            title,
+            short_id,
+            state,
+            marker_color,
+            is_selected,
+            is_running,
+            error,
+            messages,
+            prompt,
+            focus,
+            focused,
+            scroll,
+            model_choices,
+            current_model,
+            menu_open,
+        )
+        .on_activate({
+            let weak = weak.clone();
+            move |_, window, cx| {
+                let _ = weak.update(cx, |app, cx| app.activate_column(id, window, cx));
+            }
+        })
+        .on_select_title({
+            let weak = weak.clone();
+            move |_, window, cx| {
+                let _ = weak.update(cx, |app, cx| app.select_session(id, window, cx));
+            }
+        })
+        .on_move_left({
+            let weak = weak.clone();
+            move |_, _, cx| {
+                let _ = weak.update(cx, |app, cx| app.move_column(id, -1, cx));
+            }
+        })
+        .on_move_right({
+            let weak = weak.clone();
+            move |_, _, cx| {
+                let _ = weak.update(cx, |app, cx| app.move_column(id, 1, cx));
+            }
+        })
+        .on_close({
+            let weak = weak.clone();
+            move |_, window, cx| {
+                let _ = weak.update(cx, |app, cx| app.close_column(id, window, cx));
+            }
+        })
+        .on_prompt_mouse_down({
+            let weak = weak.clone();
+            move |event, window, cx| {
+                let _ = weak.update(cx, |app, cx| app.focus_prompt_for(id, event, window, cx));
+            }
+        })
+        .on_prompt_key({
+            let weak = weak.clone();
+            move |event, window, cx| {
+                let _ = weak.update(cx, |app, cx| app.on_prompt_key_for(id, event, window, cx));
+            }
+        })
+        .on_send({
+            let weak = weak.clone();
+            move |_, window, cx| {
+                let _ = weak.update(cx, |app, cx| app.send_session(id, window, cx));
+            }
+        })
+        .on_toggle_model_menu({
+            let weak = weak.clone();
+            move |_, _, cx| {
+                let _ = weak.update(cx, |app, cx| app.toggle_model_menu(id, cx));
+            }
+        })
+        .on_select_model({
+            let weak = weak.clone();
+            move |provider_id: String, model: String, _, cx| {
+                let _ = weak.update(cx, |app, cx| app.select_model(id, &provider_id, &model, cx));
+            }
+        })
     }
 }
 
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         window.set_client_corner_radii(gpui::Corners::all(px(WINDOW_RADIUS)));
+        let working_dir = self
+            .current_workspace()
+            .map(|workspace| workspace.working_dir.display().to_string())
+            .unwrap_or_default();
 
         div()
             .size_full()
@@ -2503,10 +1162,10 @@ impl Render for AppView {
             .flex_col()
             .overflow_hidden()
             .rounded(px(WINDOW_RADIUS))
-            .bg(color(WINDOW_BG))
-            .text_color(color(TEXT))
+            .bg(color(theme::WINDOW_BG))
+            .text_color(color(theme::TEXT))
             .text_sm()
-            .child(self.render_titlebar())
+            .child(Titlebar::new(working_dir))
             .child(
                 div()
                     .flex_1()
@@ -2515,49 +1174,11 @@ impl Render for AppView {
                     .overflow_hidden()
                     .child(self.render_sidebar(cx))
                     .child(if self.show_config {
-                        self.render_config_panel(window, cx).into_any_element()
+                        self.config_panel.clone().into_any_element()
                     } else {
                         self.render_workspace(window, cx).into_any_element()
                     }),
             )
-    }
-}
-
-fn render_message_bubble(message: &ChatMessage) -> impl IntoElement {
-    let text = render_message(message);
-
-    match message {
-        ChatMessage::User { .. } => div().flex().justify_end().child(
-            div()
-                .max_w(gpui::relative(0.86))
-                .px_4()
-                .py_3()
-                .rounded_md()
-                .bg(color(SELECTED_BG))
-                .text_color(color("#d5ccc0"))
-                .child(text),
-        ),
-        ChatMessage::Tool { .. } => div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .px_4()
-            .py_3()
-            .rounded_md()
-            .bg(color("#2e2822"))
-            .border_1()
-            .border_color(color("#5c4632"))
-            .child(
-                div()
-                    .text_xs()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(color(ACCENT))
-                    .child("tool"),
-            )
-            .child(div().text_color(color("#e2d4bd")).child(text)),
-        _ => div()
-            .px_1()
-            .child(div().text_color(color(TEXT)).child(text)),
     }
 }
 
@@ -2592,51 +1213,4 @@ fn run_turn(
             .await
             .map_err(|err| format!("agent error: {err}"))
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn provider_form_round_trips_provider() {
-        let provider = ProviderConfig {
-            id: "openrouter".to_string(),
-            name: Some("OpenRouter".to_string()),
-            api_key: "key".to_string(),
-            base_url: Some("https://example.test/v1".to_string()),
-            models: vec!["model-a".to_string(), "model-b".to_string()],
-        };
-        let form = ProviderForm::from_provider(&provider);
-        let mut updated = provider.clone();
-        form.apply_to(&mut updated);
-        assert_eq!(updated, provider);
-    }
-
-    #[test]
-    fn provider_form_trims_and_splits_models() {
-        let form = ProviderForm {
-            provider_id: "  ollama  ".to_string(),
-            name: "  ".to_string(),
-            base_url: " http://localhost:11434/v1 ".to_string(),
-            api_key: " key ".to_string(),
-            models: " qwen2.5-coder:7b, , llama3 ".to_string(),
-        };
-        let mut provider = ProviderConfig {
-            id: String::new(),
-            name: None,
-            api_key: String::new(),
-            base_url: None,
-            models: Vec::new(),
-        };
-        form.apply_to(&mut provider);
-        assert_eq!(provider.id, "ollama");
-        assert_eq!(provider.name, None);
-        assert_eq!(
-            provider.base_url.as_deref(),
-            Some("http://localhost:11434/v1")
-        );
-        assert_eq!(provider.api_key, "key");
-        assert_eq!(provider.models, vec!["qwen2.5-coder:7b", "llama3"]);
-    }
 }
