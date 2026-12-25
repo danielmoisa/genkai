@@ -152,7 +152,7 @@ impl RenderOnce for Sidebar {
         div()
             .flex()
             .flex_col()
-            .w(px(244.))
+            .w(px(400.))
             .h_full()
             .flex_none()
             .bg(color(theme::SIDEBAR_BG))
