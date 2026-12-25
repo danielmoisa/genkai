@@ -117,3 +117,10 @@ The test reports agent latency p50/p95/max and UI refresh cost, then fails if ag
 - `memory`: SQLite `SessionStore` for sessions and ordered chat messages.
 - `cli`: argument parsing, config resolution, interactive and one-shot chat, session management.
 - `ui`: GPUI desktop client for chatting and managing persisted sessions across workspaces.
+
+
+### TODO
+- add harness
+- add real configuration for models
+- add auto mode and switch over free tier and compact context on limits hit
+- improve perf
