@@ -124,3 +124,4 @@ The test reports agent latency p50/p95/max and UI refresh cost, then fails if ag
 - add real configuration for models
 - add auto mode and switch over free tier and compact context on limits hit
 - improve perf
+- use gpui kit
