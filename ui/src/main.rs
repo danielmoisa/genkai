@@ -83,7 +83,7 @@ fn main() {
         let global = global.clone();
         let opened = cx.open_window(
             WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_bounds: Some(WindowBounds::Maximized(bounds)),
                 titlebar: Some(TitlebarOptions {
                     title: Some("Genkai".into()),
                     ..Default::default()

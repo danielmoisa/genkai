@@ -39,6 +39,7 @@ pub struct Sidebar {
     on_rename: Option<ClickListener>,
     on_delete: Option<ClickListener>,
     on_toggle_config: Option<ClickListener>,
+    on_close: Option<ClickListener>,
     on_rename_focus: Option<MouseDownListener>,
     on_rename_key: Option<KeyDownListener>,
 }
@@ -73,6 +74,7 @@ impl Sidebar {
             on_rename: None,
             on_delete: None,
             on_toggle_config: None,
+            on_close: None,
             on_rename_focus: None,
             on_rename_key: None,
         }
@@ -115,6 +117,14 @@ impl Sidebar {
         listener: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_toggle_config = Some(Rc::new(listener));
+        self
+    }
+
+    pub fn on_close(
+        mut self,
+        listener: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_close = Some(Rc::new(listener));
         self
     }
 
@@ -172,19 +182,48 @@ impl RenderOnce for Sidebar {
                     )
                     .child(
                         div()
-                            .id("new-session")
-                            .px_2()
-                            .py_1()
-                            .rounded_md()
-                            .bg(color(theme::SELECTED_BG))
-                            .text_color(color(theme::ACCENT))
-                            .text_xs()
-                            .cursor_pointer()
-                            .hover(|style| style.bg(color(theme::HOVER_BG)))
-                            .when_some(self.on_new_session.clone(), |this, listener| {
-                                this.on_click(move |event, window, cx| listener(event, window, cx))
-                            })
-                            .child("+ Thread"),
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .id("new-session")
+                                    .px_2()
+                                    .py_1()
+                                    .rounded_md()
+                                    .bg(color(theme::SELECTED_BG))
+                                    .text_color(color(theme::ACCENT))
+                                    .text_xs()
+                                    .cursor_pointer()
+                                    .hover(|style| style.bg(color(theme::HOVER_BG)))
+                                    .when_some(self.on_new_session.clone(), |this, listener| {
+                                        this.on_click(move |event, window, cx| {
+                                            listener(event, window, cx)
+                                        })
+                                    })
+                                    .child("+ Thread"),
+                            )
+                            .child(
+                                div()
+                                    .id("close-sidebar")
+                                    .px_2()
+                                    .py_1()
+                                    .rounded_md()
+                                    .text_xs()
+                                    .text_color(color(theme::MUTED))
+                                    .cursor_pointer()
+                                    .hover(|style| {
+                                        style
+                                            .bg(color(theme::HOVER_BG))
+                                            .text_color(color(theme::TEXT))
+                                    })
+                                    .when_some(self.on_close.clone(), |this, listener| {
+                                        this.on_click(move |event, window, cx| {
+                                            listener(event, window, cx)
+                                        })
+                                    })
+                                    .child("✕"),
+                            ),
                     ),
             )
             .child(

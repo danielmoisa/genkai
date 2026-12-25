@@ -40,6 +40,7 @@ pub struct AppView {
     active_workspace: usize,
     db_path: PathBuf,
     show_config: bool,
+    sidebar_open: bool,
     config_panel: Entity<ConfigPanel>,
     _config_subscription: Subscription,
     catalog: Option<Arc<ModelCatalog>>,
@@ -107,6 +108,7 @@ impl AppView {
             active_workspace,
             db_path,
             show_config: false,
+            sidebar_open: false,
             config_panel,
             _config_subscription: config_subscription,
             catalog,
@@ -855,6 +857,11 @@ impl AppView {
         }
     }
 
+    fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.sidebar_open = !self.sidebar_open;
+        cx.notify();
+    }
+
     fn open_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_config = true;
         let config = self.config.clone();
@@ -958,6 +965,12 @@ impl AppView {
             let weak = weak.clone();
             move |_, window, cx| {
                 let _ = weak.update(cx, |app, cx| app.toggle_config(window, cx));
+            }
+        })
+        .on_close({
+            let weak = weak.clone();
+            move |_, _, cx| {
+                let _ = weak.update(cx, |app, cx| app.toggle_sidebar(cx));
             }
         })
         .on_rename_focus({
@@ -1156,6 +1169,7 @@ impl Render for AppView {
             .map(|workspace| workspace.working_dir.display().to_string())
             .unwrap_or_default();
 
+        let weak = cx.weak_entity();
         div()
             .size_full()
             .flex()
@@ -1165,14 +1179,22 @@ impl Render for AppView {
             .bg(color(theme::WINDOW_BG))
             .text_color(color(theme::TEXT))
             .text_sm()
-            .child(Titlebar::new(working_dir))
+            .child(
+                Titlebar::new(working_dir)
+                    .sidebar_open(self.sidebar_open)
+                    .on_toggle_sidebar(move |_, _, cx| {
+                        let _ = weak.update(cx, |app, cx| app.toggle_sidebar(cx));
+                    }),
+            )
             .child(
                 div()
                     .flex_1()
                     .min_h(px(0.))
                     .flex()
                     .overflow_hidden()
-                    .child(self.render_sidebar(cx))
+                    .when(self.sidebar_open, |this| {
+                        this.child(self.render_sidebar(cx))
+                    })
                     .child(if self.show_config {
                         self.config_panel.clone().into_any_element()
                     } else {

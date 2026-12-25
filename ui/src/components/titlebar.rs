@@ -1,15 +1,38 @@
-use gpui::{App, IntoElement, MouseButton, RenderOnce, Window, div, prelude::*, px};
+use std::rc::Rc;
+
+use gpui::{App, ClickEvent, IntoElement, MouseButton, RenderOnce, Window, div, prelude::*, px};
 
 use crate::theme::{self, WINDOW_RADIUS, color};
+
+type ClickListener = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 #[derive(IntoElement)]
 pub struct Titlebar {
     working_dir: String,
+    sidebar_open: bool,
+    on_toggle_sidebar: Option<ClickListener>,
 }
 
 impl Titlebar {
     pub fn new(working_dir: String) -> Self {
-        Self { working_dir }
+        Self {
+            working_dir,
+            sidebar_open: false,
+            on_toggle_sidebar: None,
+        }
+    }
+
+    pub fn sidebar_open(mut self, open: bool) -> Self {
+        self.sidebar_open = open;
+        self
+    }
+
+    pub fn on_toggle_sidebar(
+        mut self,
+        listener: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_toggle_sidebar = Some(Rc::new(listener));
+        self
     }
 
     fn control(
@@ -44,6 +67,17 @@ impl RenderOnce for Titlebar {
             .border_color(color(theme::BORDER))
             .rounded_tl(px(WINDOW_RADIUS))
             .rounded_tr(px(WINDOW_RADIUS))
+            .child(
+                Self::control(
+                    "toggle-sidebar",
+                    if self.sidebar_open { "◧" } else { "☰" },
+                    theme::HOVER_BG,
+                    false,
+                )
+                .when_some(self.on_toggle_sidebar.clone(), |this, listener| {
+                    this.on_click(move |event, window, cx| listener(event, window, cx))
+                }),
+            )
             .child(
                 div()
                     .id("titlebar-drag")
