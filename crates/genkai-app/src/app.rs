@@ -19,9 +19,13 @@ use genkai::{
     domain::{config::Config, project::ProjectConfig},
 };
 use gpui::{
-    Context, Entity, Render, ScrollHandle, Subscription, Task, Window, div, prelude::*, px,
+    Context, Entity, Render, ScrollHandle, ScrollStrategy, Subscription, Task, Window, div,
+    prelude::*, px, size,
 };
-use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
+use gpui_kit::component::{
+    VirtualListScrollHandle, h_virtual_list, v_virtual_list,
+    input::{InputEvent, InputState, TextareaState},
+};
 use memory::{SessionStore, chat::ChatMessage, session::Session};
 use uuid::Uuid;
 
@@ -50,6 +54,10 @@ pub struct AppView {
     sessions: Vec<Session>,
     known_sessions: HashSet<Uuid>,
     selected: Option<Uuid>,
+    session_versions: HashMap<Uuid, (i64, u64)>,
+    messages_versions: HashMap<Uuid, (i64, u64)>,
+    visible_columns: HashSet<Uuid>,
+    last_reloaded: Vec<Uuid>,
     messages: HashMap<Uuid, Rc<Vec<ChatMessage>>>,
     prompts: HashMap<Uuid, Entity<TextareaState>>,
     prompt_subscriptions: HashMap<Uuid, Subscription>,
@@ -59,7 +67,7 @@ pub struct AppView {
     running: HashMap<Uuid, Task<()>>,
     errors: HashMap<Uuid, String>,
     status: Option<String>,
-    columns_scroll: ScrollHandle,
+    columns_scroll: VirtualListScrollHandle,
     refresh_task: Option<Task<()>>,
 }
 
@@ -132,6 +140,10 @@ impl AppView {
             sessions: Vec::new(),
             known_sessions: HashSet::new(),
             selected: None,
+            session_versions: HashMap::new(),
+            messages_versions: HashMap::new(),
+            visible_columns: HashSet::new(),
+            last_reloaded: Vec::new(),
             messages: HashMap::new(),
             prompts: HashMap::new(),
             prompt_subscriptions: HashMap::new(),
@@ -141,7 +153,7 @@ impl AppView {
             running: HashMap::new(),
             errors: HashMap::new(),
             status: None,
-            columns_scroll: ScrollHandle::new(),
+            columns_scroll: VirtualListScrollHandle::new(),
             refresh_task: None,
         };
         app.refresh_sessions(window, cx);
@@ -163,98 +175,130 @@ impl AppView {
         Ok(app)
     }
 
-    fn refresh_sessions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.store.list_sessions() {
-            Ok(mut sessions) => {
-                for session in &sessions {
-                    if let Some(workspace_id) = session.workspace_id.as_deref()
-                        && !self
-                            .workspaces
-                            .iter()
-                            .any(|workspace| workspace.id.as_deref() == Some(workspace_id))
-                    {
-                        let current_dir = self
-                            .workspaces
-                            .first()
-                            .map(|workspace| workspace.working_dir.clone())
-                            .unwrap_or_else(|| PathBuf::from("."));
-                        self.workspaces.push(Workspace::new(
-                            Some(workspace_id.to_string()),
-                            workspace_id.to_string(),
-                            current_dir,
-                            None,
-                        ));
-                    }
-                }
-
-                let previous: HashMap<Uuid, usize> = self
-                    .sessions
-                    .iter()
-                    .enumerate()
-                    .map(|(ix, session)| (session.id, ix))
-                    .collect();
-                sessions.sort_by_key(|session| {
-                    previous.get(&session.id).copied().unwrap_or(usize::MAX)
-                });
-
-                for session in &sessions {
-                    if self.known_sessions.insert(session.id)
-                        && let Some(workspace) = self
-                            .workspaces
-                            .iter_mut()
-                            .find(|workspace| workspace.id == session.workspace_id)
-                    {
-                        workspace.columns.push(session.id);
-                    }
-                    if let (Some(provider_id), Some(model)) = (&session.provider_id, &session.model)
-                    {
-                        self.model_selections
-                            .insert(session.id, (provider_id.clone(), model.clone()));
-                    }
-                }
-
-                for workspace in &mut self.workspaces {
-                    workspace.columns.retain(|id| {
-                        sessions.iter().any(|session| {
-                            session.id == *id && session.workspace_id == workspace.id
-                        })
-                    });
-                    if workspace
-                        .selected
-                        .is_some_and(|selected| !workspace.columns.contains(&selected))
-                    {
-                        workspace.selected = workspace.columns.first().copied();
-                    }
-                    if workspace.selected.is_none() {
-                        workspace.selected = workspace.columns.first().copied();
-                    }
-                }
-
-                self.sessions = sessions;
-                let active = self.workspaces.get(self.active_workspace);
-                let active_columns = active
-                    .map(|workspace| workspace.columns.clone())
-                    .unwrap_or_default();
-                if self
-                    .selected
-                    .is_some_and(|selected| active_columns.contains(&selected))
-                {
-                    if let Some(workspace) = self.workspaces.get_mut(self.active_workspace) {
-                        workspace.selected = self.selected;
-                    }
-                } else {
-                    self.selected = active.and_then(|workspace| workspace.selected);
-                }
-                if self.selected.is_none() {
-                    self.set_rename("", window, cx);
-                }
-                let ids: Vec<Uuid> = self.sessions.iter().map(|session| session.id).collect();
-                for id in ids {
-                    self.ensure_session_state(id, window, cx);
-                }
+    fn refresh_sessions(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.last_reloaded.clear();
+        let mut sessions = match self.store.list_sessions() {
+            Ok(sessions) => sessions,
+            Err(err) => {
+                self.set_status(format!("failed to list sessions: {err}"));
+                return false;
             }
-            Err(err) => self.set_status(format!("failed to list sessions: {err}")),
+        };
+        let counts = self.store.message_counts().unwrap_or_default();
+
+        let known_workspaces: HashSet<String> = self
+            .workspaces
+            .iter()
+            .filter_map(|workspace| workspace.id.clone())
+            .collect();
+        for session in &sessions {
+            if let Some(workspace_id) = session.workspace_id.as_deref()
+                && !known_workspaces.contains(workspace_id)
+                && !self
+                    .workspaces
+                    .iter()
+                    .any(|workspace| workspace.id.as_deref() == Some(workspace_id))
+            {
+                let current_dir = self
+                    .workspaces
+                    .first()
+                    .map(|workspace| workspace.working_dir.clone())
+                    .unwrap_or_else(|| PathBuf::from("."));
+                self.workspaces.push(Workspace::new(
+                    Some(workspace_id.to_string()),
+                    workspace_id.to_string(),
+                    current_dir,
+                    None,
+                ));
+            }
         }
+
+        let previous: HashMap<Uuid, usize> = self
+            .sessions
+            .iter()
+            .enumerate()
+            .map(|(ix, session)| (session.id, ix))
+            .collect();
+        sessions.sort_by_key(|session| previous.get(&session.id).copied().unwrap_or(usize::MAX));
+
+        let workspace_ids: HashMap<Option<String>, usize> = self
+            .workspaces
+            .iter()
+            .enumerate()
+            .map(|(ix, workspace)| (workspace.id.clone(), ix))
+            .collect();
+        let session_workspaces: HashMap<Uuid, Option<String>> = sessions
+            .iter()
+            .map(|session| (session.id, session.workspace_id.clone()))
+            .collect();
+
+        let mut reloaded = false;
+        for session in &sessions {
+            if self.known_sessions.insert(session.id)
+                && let Some(ix) = workspace_ids.get(&session.workspace_id)
+            {
+                self.workspaces[*ix].columns.push(session.id);
+            }
+            if let (Some(provider_id), Some(model)) = (&session.provider_id, &session.model) {
+                self.model_selections
+                    .insert(session.id, (provider_id.clone(), model.clone()));
+            }
+            let version = (session.updated_at, counts.get(&session.id).copied().unwrap_or(0));
+            let changed = self
+                .session_versions
+                .get(&session.id)
+                .is_some_and(|known| *known != version);
+            self.session_versions.insert(session.id, version);
+            let visible = self.visible_columns.contains(&session.id);
+            if changed
+                && (visible || self.selected == Some(session.id))
+                && self.messages.contains_key(&session.id)
+            {
+                self.reload_messages_for(session.id);
+                self.last_reloaded.push(session.id);
+                reloaded = true;
+            }
+        }
+
+        for workspace in &mut self.workspaces {
+            workspace.columns.retain(|id| {
+                session_workspaces.get(id).is_some_and(|workspace_id| *workspace_id == workspace.id)
+            });
+            if workspace
+                .selected
+                .is_some_and(|selected| !workspace.columns.contains(&selected))
+            {
+                workspace.selected = workspace.columns.first().copied();
+            }
+            if workspace.selected.is_none() {
+                workspace.selected = workspace.columns.first().copied();
+            }
+        }
+
+        let changed = reloaded || self.sessions != sessions;
+        self.sessions = sessions;
+        let previous_selected = self.selected;
+        let active = self.workspaces.get(self.active_workspace);
+        let active_columns = active
+            .map(|workspace| workspace.columns.clone())
+            .unwrap_or_default();
+        if self
+            .selected
+            .is_some_and(|selected| active_columns.contains(&selected))
+        {
+            if let Some(workspace) = self.workspaces.get_mut(self.active_workspace) {
+                workspace.selected = self.selected;
+            }
+        } else {
+            self.selected = active.and_then(|workspace| workspace.selected);
+        }
+        if self.selected.is_none() {
+            self.set_rename("", window, cx);
+        }
+        if let Some(id) = self.selected {
+            self.ensure_session_state(id, window, cx);
+        }
+        changed || previous_selected != self.selected
     }
 
     fn set_selected(&mut self, id: Option<Uuid>) {
@@ -317,8 +361,22 @@ impl AppView {
         match self.store.load_messages(id) {
             Ok(messages) => {
                 self.messages.insert(id, Rc::new(messages));
+                if let Some(version) = self.session_versions.get(&id).copied() {
+                    self.messages_versions.insert(id, version);
+                }
             }
             Err(err) => self.set_status(format!("failed to load messages: {err}")),
+        }
+    }
+
+    fn ensure_column_data(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        self.ensure_session_state(id, window, cx);
+        let stale = self
+            .session_versions
+            .get(&id)
+            .is_some_and(|version| self.messages_versions.get(&id) != Some(version));
+        if stale {
+            self.reload_messages_for(id);
         }
     }
 
@@ -342,6 +400,7 @@ impl AppView {
         self.show_config = false;
         self.open_model_menu = None;
         self.status = None;
+        self.visible_columns.clear();
         self.set_rename("", window, cx);
         let selected = self
             .workspaces
@@ -366,7 +425,8 @@ impl AppView {
                 .get(index)
                 .and_then(|workspace| workspace.columns.iter().position(|column| *column == id))
             {
-                self.columns_scroll.scroll_to_item(ix);
+                self.columns_scroll
+                    .scroll_to_item(ix, ScrollStrategy::Nearest);
             }
             self.focus_session_prompt(id, window, cx);
         }
@@ -473,7 +533,8 @@ impl AppView {
             .get(self.active_workspace)
             .and_then(|workspace| workspace.columns.iter().position(|column| *column == id))
         {
-            self.columns_scroll.scroll_to_item(ix);
+            self.columns_scroll
+                .scroll_to_item(ix, ScrollStrategy::Nearest);
         }
         self.focus_session_prompt(id, window, cx);
         cx.notify();
@@ -571,7 +632,8 @@ impl AppView {
                             .position(|column| *column == session.id)
                     })
                 {
-                    self.columns_scroll.scroll_to_item(ix);
+                    self.columns_scroll
+                        .scroll_to_item(ix, ScrollStrategy::Nearest);
                 }
                 self.focus_session_prompt(session.id, window, cx);
             }
@@ -620,7 +682,8 @@ impl AppView {
                         .and_then(|session| session.title.clone())
                         .unwrap_or_default();
                     self.set_rename(&title, window, cx);
-                    self.columns_scroll.scroll_to_item(0);
+                    self.columns_scroll
+                        .scroll_to_item(0, ScrollStrategy::Nearest);
                     self.focus_session_prompt(next, window, cx);
                 }
             }
@@ -782,15 +845,16 @@ impl AppView {
                             app.refresh_task = None;
                             return false;
                         }
-                        app.refresh_sessions(window, cx);
-                        let running_ids: Vec<Uuid> = app.running.keys().copied().collect();
-                        for id in running_ids {
-                            app.reload_messages_for(id);
+                        let changed = app.refresh_sessions(window, cx);
+                        let reloaded = std::mem::take(&mut app.last_reloaded);
+                        for id in reloaded {
                             if let Some(scroll) = app.scrolls.get(&id) {
                                 scroll.scroll_to_bottom();
                             }
                         }
-                        cx.notify();
+                        if changed {
+                            cx.notify();
+                        }
                         true
                     })
                     .unwrap_or(false);
@@ -849,30 +913,55 @@ impl AppView {
         let workspace_name = active_workspace
             .map(|workspace| workspace.name.clone())
             .unwrap_or_else(|| "local".to_string());
-        let sessions: Vec<SidebarSession> = self
-            .sessions
-            .iter()
-            .filter(|session| session.workspace_id == workspace_id)
-            .map(|session| {
-                let id = session.id;
-                let raw_id = id.to_string();
-                SidebarSession {
-                    id,
-                    title: session
-                        .title
-                        .clone()
-                        .unwrap_or_else(|| "(untitled)".to_string()),
-                    short_id: raw_id[..8.min(raw_id.len())].to_string(),
-                    running: self.running.contains_key(&id),
-                    error: self.errors.contains_key(&id),
-                }
-            })
-            .collect();
+        let sessions: Rc<Vec<SidebarSession>> = Rc::new(
+            self.sessions
+                .iter()
+                .filter(|session| session.workspace_id == workspace_id)
+                .map(|session| {
+                    let id = session.id;
+                    let raw_id = id.to_string();
+                    SidebarSession {
+                        id,
+                        title: session
+                            .title
+                            .clone()
+                            .unwrap_or_else(|| "(untitled)".to_string()),
+                        short_id: raw_id[..8.min(raw_id.len())].to_string(),
+                        running: self.running.contains_key(&id),
+                        error: self.errors.contains_key(&id),
+                    }
+                })
+                .collect(),
+        );
+        let session_count = sessions.len();
+        let session_list = if sessions.is_empty() {
+            None
+        } else {
+            let rows = sessions.clone();
+            let item_sizes = Rc::new(vec![size(px(0.), px(58.)); session_count]);
+            Some(
+                v_virtual_list(
+                    cx.entity(),
+                    "sidebar-sessions",
+                    item_sizes,
+                    move |app, range: std::ops::Range<usize>, _window, cx| {
+                        range
+                            .filter_map(|ix| {
+                                let session = rows.get(ix)?;
+                                Some(app.render_sidebar_row(ix, session, selected, cx))
+                            })
+                            .collect::<Vec<_>>()
+                    },
+                )
+                .into_any_element(),
+            )
+        };
         let weak = cx.weak_entity();
         Sidebar::new(
             selected,
             workspace_name,
-            sessions,
+            session_count,
+            session_list,
             self.running.len(),
             self.rename.clone(),
             self.status.clone(),
@@ -884,12 +973,6 @@ impl AppView {
             let weak = weak.clone();
             move |_, window, cx| {
                 let _ = weak.update(cx, |app, cx| app.new_session(window, cx));
-            }
-        })
-        .on_select_session({
-            let weak = weak.clone();
-            move |id, window, cx| {
-                let _ = weak.update(cx, |app, cx| app.select_session(id, window, cx));
             }
         })
         .on_rename({
@@ -918,23 +1001,131 @@ impl AppView {
         })
     }
 
-    fn render_workspace(&self, cx: &mut Context<Self>) -> WorkspaceView {
-        let columns = self
+    fn render_sidebar_row(
+        &self,
+        ix: usize,
+        session: &SidebarSession,
+        selected: Option<Uuid>,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let id = session.id;
+        let is_selected = selected == Some(id);
+        let is_running = session.running;
+        let has_error = session.error;
+        let marker_color = if is_running || is_selected {
+            theme::ACCENT
+        } else if has_error {
+            theme::ERROR
+        } else {
+            theme::MUTED
+        };
+        let weak = cx.weak_entity();
+        div()
+            .id(("session", ix))
+            .w_full()
+            .h_full()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_2()
+            .py_2()
+            .rounded_md()
+            .cursor_pointer()
+            .bg(color(if is_selected {
+                theme::SELECTED_BG
+            } else {
+                theme::SIDEBAR_BG
+            }))
+            .hover(|style| style.bg(color(theme::HOVER_BG)))
+            .on_click(move |_, window, cx| {
+                let _ = weak.update(cx, |app, cx| app.select_session(id, window, cx));
+            })
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(color(marker_color))
+                    .child(if is_running { "●" } else { "◆" }),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_ellipsis()
+                            .text_color(color(if is_selected {
+                                theme::TEXT
+                            } else {
+                                theme::MUTED
+                            }))
+                            .child(session.title.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(color(if has_error {
+                                theme::ERROR
+                            } else {
+                                theme::MUTED
+                            }))
+                            .child(if is_running {
+                                format!("{} · running", session.short_id)
+                            } else if has_error {
+                                format!("{} · failed", session.short_id)
+                            } else {
+                                session.short_id.clone()
+                            }),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_workspace(&self, window: &mut Window, cx: &mut Context<Self>) -> WorkspaceView {
+        let column_ids = self
             .current_workspace()
             .map(|workspace| workspace.columns.clone())
             .unwrap_or_default();
-        let columns: Vec<gpui::AnyElement> = columns
-            .iter()
-            .enumerate()
-            .filter_map(|(ix, id)| {
-                let session = self.sessions.iter().find(|session| session.id == *id)?;
-                let prompt = self.prompts.get(id).cloned()?;
-                Some(
-                    self.render_session_column(ix, session, prompt, cx)
-                        .into_any_element(),
-                )
-            })
-            .collect();
+        let columns = if column_ids.is_empty() {
+            None
+        } else {
+            let sidebar = if self.sidebar_open { 350.0 } else { 0.0 };
+            let available = (f32::from(window.viewport_size().width) - sidebar).max(500.0);
+            let width = px((available / column_ids.len() as f32).max(500.0));
+            let item_sizes = Rc::new(vec![size(width, px(0.)); column_ids.len()]);
+            let ids = column_ids.clone();
+            let view = h_virtual_list(
+                cx.entity(),
+                "workspace-columns",
+                item_sizes,
+                move |app, range: std::ops::Range<usize>, window, cx| {
+                    app.visible_columns = range
+                        .clone()
+                        .filter_map(|ix| ids.get(ix).copied())
+                        .collect();
+                    range
+                        .filter_map(|ix| {
+                            let id = *ids.get(ix)?;
+                            app.ensure_column_data(id, window, cx);
+                            let session = app
+                                .sessions
+                                .iter()
+                                .find(|session| session.id == id)?;
+                            let prompt = app.prompts.get(&id).cloned()?;
+                            Some(
+                                app.render_session_column(ix, session, prompt, cx)
+                                    .into_any_element(),
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                },
+            )
+            .track_scroll(&self.columns_scroll);
+            Some(view.into_any_element())
+        };
         let workspaces: Vec<WorkspaceTab> = self
             .workspaces
             .iter()
@@ -1109,7 +1300,7 @@ impl Render for AppView {
                     .child(if self.show_config {
                         self.config_panel.clone().into_any_element()
                     } else {
-                        self.render_workspace(cx).into_any_element()
+                        self.render_workspace(window, cx).into_any_element()
                     }),
             )
     }

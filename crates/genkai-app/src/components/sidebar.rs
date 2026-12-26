@@ -1,6 +1,8 @@
 use std::rc::Rc;
 
-use gpui::{App, ClickEvent, Entity, IntoElement, RenderOnce, Window, div, prelude::*, px};
+use gpui::{
+    AnyElement, App, ClickEvent, Entity, IntoElement, RenderOnce, Window, div, prelude::*, px,
+};
 use gpui_kit::component::{
     Selectable, Sizable,
     button::{Button, ButtonVariants},
@@ -20,13 +22,13 @@ pub struct SidebarSession {
 }
 
 type ClickListener = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
-type SessionClickListener = Rc<dyn Fn(Uuid, &mut Window, &mut App)>;
 
 #[derive(IntoElement)]
 pub struct Sidebar {
     selected: Option<Uuid>,
     workspace_name: String,
-    sessions: Vec<SidebarSession>,
+    session_count: usize,
+    session_list: Option<AnyElement>,
     running_count: usize,
     rename: Entity<InputState>,
     status: Option<String>,
@@ -34,7 +36,6 @@ pub struct Sidebar {
     model_count: usize,
     db_path: String,
     on_new_session: Option<ClickListener>,
-    on_select_session: Option<SessionClickListener>,
     on_rename: Option<ClickListener>,
     on_delete: Option<ClickListener>,
     on_toggle_config: Option<ClickListener>,
@@ -46,7 +47,8 @@ impl Sidebar {
     pub fn new(
         selected: Option<Uuid>,
         workspace_name: String,
-        sessions: Vec<SidebarSession>,
+        session_count: usize,
+        session_list: Option<AnyElement>,
         running_count: usize,
         rename: Entity<InputState>,
         status: Option<String>,
@@ -57,7 +59,8 @@ impl Sidebar {
         Self {
             selected,
             workspace_name,
-            sessions,
+            session_count,
+            session_list,
             running_count,
             rename,
             status,
@@ -65,7 +68,6 @@ impl Sidebar {
             model_count,
             db_path,
             on_new_session: None,
-            on_select_session: None,
             on_rename: None,
             on_delete: None,
             on_toggle_config: None,
@@ -78,14 +80,6 @@ impl Sidebar {
         listener: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_new_session = Some(Rc::new(listener));
-        self
-    }
-
-    pub fn on_select_session(
-        mut self,
-        listener: impl Fn(Uuid, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.on_select_session = Some(Rc::new(listener));
         self
     }
 
@@ -124,7 +118,6 @@ impl Sidebar {
 
 impl RenderOnce for Sidebar {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let selected = self.selected;
         let show_config = self.show_config;
         div()
             .flex()
@@ -207,11 +200,10 @@ impl RenderOnce for Sidebar {
                     .child(div().child(if self.running_count > 0 {
                         format!(
                             "{} sessions · {} running",
-                            self.sessions.len(),
-                            self.running_count
+                            self.session_count, self.running_count
                         )
                     } else {
-                        format!("{} sessions", self.sessions.len())
+                        format!("{} sessions", self.session_count)
                     })),
             )
             .child(
@@ -220,10 +212,8 @@ impl RenderOnce for Sidebar {
                     .flex_1()
                     .flex()
                     .flex_col()
-                    .gap_1()
                     .min_h(px(0.))
-                    .overflow_y_scroll()
-                    .when(self.sessions.is_empty(), |this| {
+                    .when(self.session_count == 0, |this| {
                         this.child(
                             div()
                                 .text_sm()
@@ -231,79 +221,7 @@ impl RenderOnce for Sidebar {
                                 .child("No sessions yet"),
                         )
                     })
-                    .children(self.sessions.iter().enumerate().map(|(ix, session)| {
-                        let id = session.id;
-                        let is_selected = selected == Some(id);
-                        let is_running = session.running;
-                        let has_error = session.error;
-                        let marker_color = if is_running || is_selected {
-                            theme::ACCENT
-                        } else if has_error {
-                            theme::ERROR
-                        } else {
-                            theme::MUTED
-                        };
-                        let listener = self.on_select_session.clone();
-                        div()
-                            .id(("session", ix))
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .px_2()
-                            .py_2()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .bg(color(if is_selected {
-                                theme::SELECTED_BG
-                            } else {
-                                theme::SIDEBAR_BG
-                            }))
-                            .hover(|style| style.bg(color(theme::HOVER_BG)))
-                            .when_some(listener, |this, listener| {
-                                this.on_click(move |_, window, cx| listener(id, window, cx))
-                            })
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(color(marker_color))
-                                    .child(if is_running { "●" } else { "◆" }),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.))
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .text_ellipsis()
-                                            .text_color(color(if is_selected {
-                                                theme::TEXT
-                                            } else {
-                                                theme::MUTED
-                                            }))
-                                            .child(session.title.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(color(if has_error {
-                                                theme::ERROR
-                                            } else {
-                                                theme::MUTED
-                                            }))
-                                            .child(if is_running {
-                                                format!("{} · running", session.short_id)
-                                            } else if has_error {
-                                                format!("{} · failed", session.short_id)
-                                            } else {
-                                                session.short_id.clone()
-                                            }),
-                                    ),
-                            )
-                    })),
+                    .when_some(self.session_list, |this, list| this.child(list)),
             )
             .when(self.selected.is_some(), |this| {
                 let rename_input = self.rename.clone();

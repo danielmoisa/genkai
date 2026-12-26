@@ -1,11 +1,12 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, IntoElement, RenderOnce, ScrollHandle, Window, div, prelude::*, px,
+    AnyElement, App, ClickEvent, IntoElement, RenderOnce, Window, div, point, prelude::*, px,
 };
 use gpui_kit::component::{
-    Sizable,
+    Sizable, VirtualListScrollHandle,
     button::{Button, ButtonVariants},
+    scroll::{Scrollbar, ScrollbarMode},
 };
 
 use crate::theme::{self, color};
@@ -23,8 +24,8 @@ type ClickListener = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 #[derive(IntoElement)]
 pub struct WorkspaceView {
     workspaces: Vec<WorkspaceTab>,
-    columns: Vec<AnyElement>,
-    scroll: ScrollHandle,
+    columns: Option<AnyElement>,
+    scroll: VirtualListScrollHandle,
     on_switch_workspace: Option<SwitchListener>,
     on_new_session: Option<ClickListener>,
 }
@@ -32,8 +33,8 @@ pub struct WorkspaceView {
 impl WorkspaceView {
     pub fn new(
         workspaces: Vec<WorkspaceTab>,
-        columns: Vec<AnyElement>,
-        scroll: ScrollHandle,
+        columns: Option<AnyElement>,
+        scroll: VirtualListScrollHandle,
     ) -> Self {
         Self {
             workspaces,
@@ -64,7 +65,9 @@ impl WorkspaceView {
 impl RenderOnce for WorkspaceView {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let single_workspace = self.workspaces.len() == 1;
-        let empty = self.columns.is_empty();
+        let empty = self.columns.is_none();
+        let scroll = self.scroll.clone();
+        let on_scroll = self.scroll.clone();
         div()
             .flex_1()
             .min_w(px(0.))
@@ -129,10 +132,25 @@ impl RenderOnce for WorkspaceView {
                     .flex_1()
                     .min_h(px(0.))
                     .min_w(px(0.))
+                    .relative()
                     .flex()
                     .flex_row()
-                    .overflow_x_scroll()
-                    .track_scroll(&self.scroll)
+                    .on_scroll(move |event, window, cx| {
+                        if !event.modifiers.control {
+                            return;
+                        }
+                        let delta = event.delta.pixel_delta(window.line_height());
+                        let delta = if delta.x != px(0.) { delta.x } else { delta.y };
+                        let current = on_scroll.offset();
+                        let max = on_scroll.max_offset();
+                        let next_x = (current.x + delta).clamp(-max.x, px(0.));
+                        if next_x != current.x {
+                            on_scroll.set_offset(point(next_x, current.y));
+                            let view = window.current_view();
+                            cx.notify(view);
+                        }
+                        cx.stop_propagation();
+                    })
                     .when(empty, |this| {
                         let listener = self.on_new_session.clone();
                         this.child(
@@ -168,7 +186,15 @@ impl RenderOnce for WorkspaceView {
                                 ),
                         )
                     })
-                    .children(self.columns),
+                    .when_some(self.columns, |this, columns| this.child(columns))
+                    .when(!empty, |this| {
+                        this.child(
+                            Scrollbar::horizontal(&scroll)
+                                .id("workspace-horizontal-scrollbar")
+                                .mode(ScrollbarMode::Always)
+                                .max_fps(60),
+                        )
+                    }),
             )
     }
 }

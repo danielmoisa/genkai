@@ -100,10 +100,17 @@ impl Agent {
             return Err(memory::Error::SessionNotFound(session_id).into());
         }
         let stored = store.load_messages(session_id)?;
+        let was_empty = stored.is_empty();
         if !stored.is_empty() {
             self.messages = stored;
         }
-        self.session = Some(SessionBinding { store, session_id });
+        let mut binding = SessionBinding { store, session_id };
+        if was_empty {
+            for message in &self.messages {
+                binding.store.append_message(session_id, message)?;
+            }
+        }
+        self.session = Some(binding);
         Ok(self)
     }
 
@@ -188,12 +195,12 @@ impl Agent {
     }
 
     fn push_message(&mut self, message: ChatMessage) -> Result<(), Error> {
-        self.messages.push(message);
         if let Some(session) = self.session.as_mut() {
             session
                 .store
-                .replace_messages(session.session_id, &self.messages)?;
+                .append_message(session.session_id, &message)?;
         }
+        self.messages.push(message);
         Ok(())
     }
 

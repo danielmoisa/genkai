@@ -260,6 +260,27 @@ impl SessionStore {
         )?;
         Ok(count.max(0) as u64)
     }
+
+    /// Counts messages for all sessions in one query. Sessions without messages
+    /// are not included.
+    pub fn message_counts(&self) -> Result<std::collections::HashMap<Uuid, u64>, Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT session_id, COUNT(*) FROM messages GROUP BY session_id",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let id: String = row.get(0)?;
+            let count: i64 = row.get(1)?;
+            Ok((id, count.max(0) as u64))
+        })?;
+        let mut counts = std::collections::HashMap::new();
+        for row in rows {
+            let (id, count) = row?;
+            if let Ok(id) = Uuid::parse_str(&id) {
+                counts.insert(id, count);
+            }
+        }
+        Ok(counts)
+    }
 }
 
 fn ensure_session_exists(conn: &Connection, session_id: Uuid) -> Result<(), Error> {
