@@ -533,7 +533,7 @@ impl Render for ConfigPanel {
                     .min_h(px(0.))
                     .child(
                         div()
-                            .w(px(270.))
+                            .w(px(300.))
                             .h_full()
                             .flex_none()
                             .flex()
