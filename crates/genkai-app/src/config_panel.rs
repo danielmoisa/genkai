@@ -1,8 +1,12 @@
-use std::{collections::HashSet, fs, path::PathBuf, sync::Arc};
+use std::{collections::HashSet, fs, path::PathBuf};
 
+use cli::config::{load_dotenv, provider_api_key, provider_key_env_name};
 use genkai::{
-    catalog::ModelCatalog,
-    domain::config::{Config, ProviderConfig},
+    ChatClient,
+    domain::{
+        config::{Config, ProviderConfig},
+        provider::{ProviderPreset, provider_base_url},
+    },
 };
 use gpui::{
     App, Context, Entity, EventEmitter, Render, Subscription, Task, Window, div, prelude::*, px,
@@ -15,41 +19,42 @@ use gpui_kit::component::{
 };
 
 use crate::{
-    provider_config::{ProviderForm, non_empty},
+    provider_config::{ProviderForm, non_empty, parse_models},
     theme::{self, color},
 };
 
 pub enum ConfigPanelEvent {
     Closed,
     ConfigSaved(Config),
-    CatalogChanged(Arc<ModelCatalog>),
 }
 
 #[derive(Debug, Clone)]
-struct CatalogRow {
+struct PresetRow {
     id: String,
     name: String,
-    api: Option<String>,
-    models: usize,
+    base_url: String,
 }
 
 pub struct ConfigPanel {
     config_draft: Config,
     config_path: PathBuf,
     selected_provider: Option<usize>,
-    catalog_selection: Option<CatalogRow>,
+    preset_selection: Option<PresetRow>,
+    preset_rows: Vec<PresetRow>,
     config_error: Option<String>,
     config_status: Option<String>,
-    catalog_search: Entity<InputState>,
-    _catalog_search_subscription: Subscription,
-    catalog: Option<Arc<ModelCatalog>>,
-    catalog_rows: Vec<CatalogRow>,
-    catalog_task: Option<Task<()>>,
     provider_id: Entity<InputState>,
     name: Entity<InputState>,
     base_url: Entity<InputState>,
-    api_key: Entity<InputState>,
     models: Entity<InputState>,
+    model_search: Entity<InputState>,
+    _model_search_subscription: Subscription,
+    fetched_models: Vec<String>,
+    filtered_models: Vec<String>,
+    models_loading: bool,
+    models_error: Option<String>,
+    models_status: Option<String>,
+    models_task: Option<Task<()>>,
     model_count: usize,
 }
 
@@ -59,80 +64,72 @@ impl ConfigPanel {
     pub fn new(
         config: Config,
         config_path: PathBuf,
-        catalog_path: PathBuf,
-        catalog: Option<Arc<ModelCatalog>>,
         model_count: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let catalog_search =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Search providers..."));
-        let catalog_search_subscription = cx.subscribe_in(
-            &catalog_search,
-            window,
-            |panel: &mut Self, _, event: &InputEvent, _, cx| {
-                if matches!(event, InputEvent::Change) {
-                    panel.rebuild_catalog_rows(cx);
-                    cx.notify();
-                }
-            },
-        );
         let provider_id = cx.new(|cx| {
             InputState::new(window, cx).placeholder("openrouter, ollama, or a custom id")
         });
         let name = cx.new(|cx| InputState::new(window, cx).placeholder("OpenRouter"));
         let base_url = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("filled from models catalog or provider default")
+            InputState::new(window, cx).placeholder("filled from provider preset when empty")
         });
-        let api_key = cx.new(|cx| InputState::new(window, cx).placeholder("sk-..."));
         let models = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("anthropic/claude-sonnet-4, openai/gpt-4.1")
+            InputState::new(window, cx).placeholder("Fetch models or type ids, comma separated")
+        });
+        let model_search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Search models from /models...")
+        });
+        let model_search_subscription = cx.subscribe_in(
+            &model_search,
+            window,
+            |panel: &mut Self, _, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    panel.rebuild_filtered_models(cx);
+                    cx.notify();
+                }
+            },
+        );
+        let mut preset_rows: Vec<PresetRow> = ProviderPreset::ALL
+            .into_iter()
+            .map(|preset| {
+                let spec = preset.spec();
+                PresetRow {
+                    id: spec.id.to_string(),
+                    name: spec.name.to_string(),
+                    base_url: spec.base_url.to_string(),
+                }
+            })
+            .collect();
+        preset_rows.push(PresetRow {
+            id: String::new(),
+            name: "Custom provider".to_string(),
+            base_url: String::new(),
         });
         let mut panel = Self {
             config_draft: Config::default(),
             config_path,
             selected_provider: None,
-            catalog_selection: None,
+            preset_selection: None,
+            preset_rows,
             config_error: None,
             config_status: None,
-            catalog_search,
-            _catalog_search_subscription: catalog_search_subscription,
-            catalog,
-            catalog_rows: Vec::new(),
-            catalog_task: None,
             provider_id,
             name,
             base_url,
-            api_key,
             models,
+            model_search,
+            _model_search_subscription: model_search_subscription,
+            fetched_models: Vec::new(),
+            filtered_models: Vec::new(),
+            models_loading: false,
+            models_error: None,
+            models_status: None,
+            models_task: None,
             model_count,
         };
-        panel.rebuild_catalog_rows(cx);
-        let initial_config = config;
-        panel.config_draft = initial_config;
-        panel.catalog_task = Some(cx.spawn(async move |this, cx| {
-            let loaded = cx
-                .background_spawn(async move {
-                    let runtime = tokio::runtime::Builder::new_current_thread()
-                        .enable_all()
-                        .build()
-                        .ok()?;
-                    let catalog = runtime.block_on(async { ModelCatalog::fetch().await.ok() })?;
-                    let _ = catalog.save_cache(&catalog_path);
-                    Some(Arc::new(catalog))
-                })
-                .await;
-            if let Some(catalog) = loaded {
-                this.update(cx, |panel, cx| {
-                    panel.catalog = Some(catalog.clone());
-                    panel.rebuild_catalog_rows(cx);
-                    cx.emit(ConfigPanelEvent::CatalogChanged(catalog));
-                    cx.notify();
-                })
-                .ok();
-            }
-        }));
+        panel.config_draft = config;
         panel
     }
 
@@ -144,50 +141,37 @@ impl ConfigPanel {
     }
 
     pub fn open(&mut self, config: &Config, window: &mut Window, cx: &mut Context<Self>) {
+        load_dotenv();
         self.config_draft = config.clone();
         self.config_error = None;
         self.config_status = None;
         self.selected_provider = (!self.config_draft.providers.is_empty()).then_some(0);
-        self.catalog_selection = None;
-        self.catalog_search
+        self.preset_selection = None;
+        self.fetched_models.clear();
+        self.filtered_models.clear();
+        self.models_error = None;
+        self.models_status = None;
+        self.models_loading = false;
+        self.model_search
             .update(cx, |state, cx| state.set_value("", window, cx));
-        self.rebuild_catalog_rows(cx);
         self.load_provider_form(window, cx);
         self.provider_id
             .update(cx, |state, cx| state.focus(window, cx));
         cx.notify();
     }
 
-    fn rebuild_catalog_rows(&mut self, cx: &App) {
-        let search = self.catalog_search.read(cx).value();
-        let search = search.trim().to_ascii_lowercase();
-        let mut rows: Vec<CatalogRow> = self
-            .catalog
-            .as_ref()
-            .map(|catalog| {
-                catalog
-                    .providers
-                    .values()
-                    .filter(|provider| {
-                        search.is_empty()
-                            || provider.id.to_ascii_lowercase().contains(&search)
-                            || provider.name.to_ascii_lowercase().contains(&search)
-                    })
-                    .map(|provider| CatalogRow {
-                        id: provider.id.clone(),
-                        name: provider.name.clone(),
-                        api: provider.api.clone(),
-                        models: provider.models.len(),
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        rows.sort_by(|a, b| {
-            a.name
-                .to_ascii_lowercase()
-                .cmp(&b.name.to_ascii_lowercase())
-        });
-        self.catalog_rows = rows;
+    fn rebuild_filtered_models(&mut self, cx: &App) {
+        let search = self.model_search.read(cx).value().trim().to_ascii_lowercase();
+        if search.is_empty() {
+            self.filtered_models = self.fetched_models.clone();
+        } else {
+            self.filtered_models = self
+                .fetched_models
+                .iter()
+                .filter(|model| model.to_ascii_lowercase().contains(&search))
+                .cloned()
+                .collect();
+        }
     }
 
     fn read_provider_form(&self, cx: &App) -> ProviderForm {
@@ -195,7 +179,6 @@ impl ConfigPanel {
             provider_id: self.provider_id.read(cx).value().to_string(),
             name: self.name.read(cx).value().to_string(),
             base_url: self.base_url.read(cx).value().to_string(),
-            api_key: self.api_key.read(cx).value().to_string(),
             models: self.models.read(cx).value().to_string(),
         }
     }
@@ -214,9 +197,6 @@ impl ConfigPanel {
         });
         self.base_url.update(cx, |state, cx| {
             state.set_value(form.base_url.clone(), window, cx)
-        });
-        self.api_key.update(cx, |state, cx| {
-            state.set_value(form.api_key.clone(), window, cx)
         });
         self.models.update(cx, |state, cx| {
             state.set_value(form.models.clone(), window, cx)
@@ -248,7 +228,11 @@ impl ConfigPanel {
             return;
         }
         self.selected_provider = Some(ix);
-        self.catalog_selection = None;
+        self.preset_selection = None;
+        self.fetched_models.clear();
+        self.filtered_models.clear();
+        self.models_error = None;
+        self.models_status = None;
         self.load_provider_form(window, cx);
         self.config_error = None;
         self.config_status = None;
@@ -257,73 +241,84 @@ impl ConfigPanel {
         cx.notify();
     }
 
-    fn select_catalog_provider(
-        &mut self,
-        row: CatalogRow,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn select_preset(&mut self, row: PresetRow, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_provider_form(cx);
         self.config_error = None;
         self.config_status = None;
-        if let Some(ix) = self
-            .config_draft
-            .providers
-            .iter()
-            .position(|provider| provider.id == row.id)
+        self.fetched_models.clear();
+        self.filtered_models.clear();
+        self.models_error = None;
+        self.models_status = None;
+        if !row.id.is_empty()
+            && let Some(ix) = self
+                .config_draft
+                .providers
+                .iter()
+                .position(|provider| provider.id == row.id)
         {
             self.selected_provider = Some(ix);
-            self.catalog_selection = None;
+            self.preset_selection = None;
             self.load_provider_form(window, cx);
         } else {
             self.selected_provider = None;
-            self.catalog_selection = Some(row.clone());
+            self.preset_selection = Some(row.clone());
             let form = ProviderForm {
                 provider_id: row.id,
                 name: row.name,
-                base_url: row.api.unwrap_or_default(),
-                api_key: String::new(),
+                base_url: row.base_url,
                 models: String::new(),
             };
             self.write_provider_form(&form, window, cx);
         }
-        self.api_key.update(cx, |state, cx| state.focus(window, cx));
+        self.provider_id
+            .update(cx, |state, cx| state.focus(window, cx));
         cx.notify();
     }
 
-    fn add_selected_catalog_provider(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(row) = self.catalog_selection.clone() else {
+    fn add_selected_preset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self.preset_selection.clone() else {
             return;
         };
+        let form = self.read_provider_form(cx);
+        let provider_id = form.provider_id.trim().to_string();
+        if provider_id.is_empty() {
+            self.config_error = Some("Provider ID is required".to_string());
+            self.config_status = None;
+            cx.notify();
+            return;
+        }
         if self
             .config_draft
             .providers
             .iter()
-            .any(|provider| provider.id == row.id)
+            .any(|provider| provider.id == provider_id)
         {
-            self.catalog_selection = None;
+            self.config_error = Some(format!("Provider already exists: {provider_id}"));
+            self.config_status = None;
             cx.notify();
             return;
         }
         let mut provider = ProviderConfig {
             id: row.id,
             name: non_empty(&row.name),
-            api_key: String::new(),
-            base_url: row.api.and_then(|url| non_empty(&url)),
+            api_key_env: None,
+            base_url: non_empty(&row.base_url),
             models: Vec::new(),
         };
-        let form = self.read_provider_form(cx);
         form.apply_to(&mut provider);
+        let env_name = provider_key_env_name(&provider.id, provider.api_key_env.as_deref());
         let ix = self.config_draft.providers.len();
         self.config_draft.providers.push(provider);
         self.selected_provider = Some(ix);
-        self.catalog_selection = None;
+        self.preset_selection = None;
+        self.fetched_models.clear();
+        self.filtered_models.clear();
+        self.models_error = None;
+        self.models_status = None;
         self.load_provider_form(window, cx);
-        self.api_key.update(cx, |state, cx| state.focus(window, cx));
         self.config_error = None;
         self.config_status = Some(format!(
-            "Added {}. Enter API key or use its env var, then Save.",
-            row.name
+            "Added {provider_id}. Put its API key in .env as {env_name}, fetch models, then Save."
         ));
         cx.notify();
     }
@@ -341,12 +336,102 @@ impl ConfigPanel {
         } else {
             Some(ix.min(self.config_draft.providers.len() - 1))
         };
-        self.catalog_selection = None;
+        self.preset_selection = None;
+        self.fetched_models.clear();
+        self.filtered_models.clear();
+        self.models_error = None;
+        self.models_status = None;
         self.load_provider_form(window, cx);
         self.provider_id
             .update(cx, |state, cx| state.focus(window, cx));
         self.config_error = None;
         self.config_status = None;
+        cx.notify();
+    }
+
+    fn fetch_models(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        load_dotenv();
+        self.commit_provider_form(cx);
+        let form = self.read_provider_form(cx);
+        let provider_id = form.provider_id.trim().to_string();
+        if provider_id.is_empty() {
+            self.models_error = Some("Provider ID is required to fetch models".to_string());
+            self.models_status = None;
+            cx.notify();
+            return;
+        }
+        let Some(base_url) = provider_base_url(&provider_id, Some(&form.base_url)) else {
+            self.models_error = Some("Base URL is required to fetch models".to_string());
+            self.models_status = None;
+            cx.notify();
+            return;
+        };
+        let api_key_env = self
+            .selected_provider
+            .and_then(|ix| self.config_draft.providers.get(ix))
+            .and_then(|provider| provider.api_key_env.clone());
+        let api_key = provider_api_key(&provider_id, api_key_env.as_deref(), &base_url);
+
+        self.model_search
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        self.fetched_models.clear();
+        self.filtered_models.clear();
+        self.models_loading = true;
+        self.models_error = None;
+        self.models_status = None;
+        cx.notify();
+
+        self.models_task = Some(cx.spawn(async move |this, cx| {
+            let loaded = cx
+                .background_spawn(async move {
+                    let runtime = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .map_err(|err| err.to_string())?;
+                    runtime.block_on(async move {
+                        ChatClient::new(api_key, base_url)
+                            .list_models()
+                            .await
+                            .map_err(|err| err.to_string())
+                    })
+                })
+                .await;
+            this.update(cx, |panel, cx| {
+                panel.models_loading = false;
+                match loaded {
+                    Ok(models) if models.is_empty() => {
+                        panel.models_error = Some(
+                            "Provider returned no models. Type model ids by hand.".to_string(),
+                        );
+                    }
+                    Ok(models) => {
+                        let count = models.len();
+                        panel.fetched_models = models;
+                        panel.rebuild_filtered_models(cx);
+                        panel.models_status =
+                            Some(format!("Loaded {count} models from /models. Click to add."));
+                    }
+                    Err(err) => {
+                        panel.models_error = Some(format!("Fetch models failed: {err}"));
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    fn toggle_model(&mut self, model: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.models.read(cx).value().to_string();
+        let mut list = parse_models(&current);
+        if let Some(pos) = list.iter().position(|candidate| candidate == model) {
+            list.remove(pos);
+        } else {
+            list.push(model.to_string());
+        }
+        self.models.update(cx, |state, cx| {
+            state.set_value(list.join(", "), window, cx)
+        });
         cx.notify();
     }
 
@@ -424,12 +509,15 @@ impl ConfigPanel {
             .into_any_element()
     }
 
-    fn render_catalog_row(row: CatalogRow, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let row_id = row.id.clone();
-        let row_name = row.name.clone();
-        let row_models = row.models;
+    fn render_preset_row(row: PresetRow, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let id_label = if row.id.is_empty() {
+            "custom id and base URL".to_string()
+        } else {
+            row.id.clone()
+        };
+        let name = row.name.clone();
         div()
-            .id(format!("catalog-provider-{row_id}"))
+            .id(format!("preset-provider-{}", row.id))
             .flex()
             .items_center()
             .justify_between()
@@ -441,7 +529,7 @@ impl ConfigPanel {
             .cursor_pointer()
             .hover(|style| style.bg(color(theme::HOVER_BG)))
             .on_click(cx.listener(move |this, _, window, cx| {
-                this.select_catalog_provider(row.clone(), window, cx);
+                this.select_preset(row.clone(), window, cx);
             }))
             .child(
                 div()
@@ -454,16 +542,62 @@ impl ConfigPanel {
                             .text_xs()
                             .text_color(color(theme::TEXT))
                             .text_ellipsis()
-                            .child(row_name),
+                            .child(name),
                     )
                     .child(
                         div()
                             .text_xs()
                             .text_color(color(theme::MUTED))
                             .text_ellipsis()
-                            .child(format!("{} · {} models", row_id, row_models)),
+                            .child(id_label),
                     ),
             )
+            .into_any_element()
+    }
+
+    fn render_model_row(
+        model: String,
+        selected: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let label = model.clone();
+        div()
+            .id(format!("fetched-model-{model}"))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .h(px(30.))
+            .w_full()
+            .px_2()
+            .rounded_md()
+            .cursor_pointer()
+            .when(selected, |this| this.bg(color(theme::SELECTED_BG)))
+            .hover(|style| style.bg(color(theme::HOVER_BG)))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.toggle_model(&model, window, cx);
+            }))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .text_xs()
+                    .text_color(color(if selected {
+                        theme::TEXT
+                    } else {
+                        theme::MUTED
+                    }))
+                    .text_ellipsis()
+                    .child(label),
+            )
+            .when(selected, |this| {
+                this.child(
+                    div()
+                        .text_xs()
+                        .text_color(color(theme::ACCENT))
+                        .child("Added"),
+                )
+            })
             .into_any_element()
     }
 }
@@ -471,14 +605,23 @@ impl ConfigPanel {
 impl Render for ConfigPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let selected = self.selected_provider;
-        let catalog_selection = self.catalog_selection.clone();
-        let has_selection = selected.is_some() || catalog_selection.is_some();
+        let has_preset_selection = self.preset_selection.is_some();
+        let has_selection = selected.is_some() || has_preset_selection;
         let error = self.config_error.clone();
         let status = self.config_status.clone();
         let config_path = self.config_path.display().to_string();
         let model_count = self.model_count;
-        let has_catalog = self.catalog.is_some();
-        let catalog_count = self.catalog_rows.len();
+        let preset_count = self.preset_rows.len();
+        let filtered_count = self.filtered_models.len();
+        let fetched_count = self.fetched_models.len();
+        let models_loading = self.models_loading;
+        let models_error = self.models_error.clone();
+        let models_status = self.models_status.clone();
+        let provider_id_value = self.provider_id.read(cx).value().to_string();
+        let api_key_env = selected
+            .and_then(|ix| self.config_draft.providers.get(ix))
+            .and_then(|provider| provider.api_key_env.clone());
+        let env_name = provider_key_env_name(&provider_id_value, api_key_env.as_deref());
 
         div()
             .flex_1()
@@ -579,7 +722,7 @@ impl Render for ConfigPanel {
                                                 .filter(|name| !name.trim().is_empty())
                                                 .unwrap_or(id_label);
                                             let model_label = if provider.models.is_empty() {
-                                                "catalog models".to_string()
+                                                "no models yet".to_string()
                                             } else {
                                                 format!("{} models", provider.models.len())
                                             };
@@ -629,49 +772,31 @@ impl Render for ConfigPanel {
                             )
                             .child(
                                 div()
-                                    .mt_1()
                                     .pt_2()
                                     .border_t_1()
                                     .border_color(color(theme::BORDER))
                                     .text_xs()
-                                    .text_color(color(theme::MUTED)),
+                                    .text_color(color(theme::MUTED))
+                                    .child("ADD PROVIDER"),
                             )
-                            .child(Input::new(&self.catalog_search).small().w_full())
-                            .child(if !has_catalog {
-                                div()
-                                    .flex_1()
-                                    .min_h(px(100.))
-                                    .text_xs()
-                                    .text_color(color(theme::MUTED))
-                                    .child("Catalog not loaded yet")
-                                    .into_any_element()
-                            } else if catalog_count == 0 {
-                                div()
-                                    .flex_1()
-                                    .min_h(px(100.))
-                                    .text_xs()
-                                    .text_color(color(theme::MUTED))
-                                    .child("No catalog providers match")
-                                    .into_any_element()
-                            } else {
+                            .child(
                                 uniform_list(
-                                    "catalog-list",
-                                    catalog_count,
+                                    "preset-list",
+                                    preset_count,
                                     cx.processor(
                                         |panel, range: std::ops::Range<usize>, _window, cx| {
                                             range
                                                 .filter_map(|ix| {
-                                                    let row = panel.catalog_rows.get(ix)?.clone();
-                                                    Some(Self::render_catalog_row(row, cx))
+                                                    let row = panel.preset_rows.get(ix)?.clone();
+                                                    Some(Self::render_preset_row(row, cx))
                                                 })
                                                 .collect::<Vec<_>>()
                                         },
                                     ),
                                 )
                                 .flex_1()
-                                .min_h(px(100.))
-                                .into_any_element()
-                            })
+                                .min_h(px(120.)),
+                            )
                             .child(
                                 div()
                                     .text_xs()
@@ -718,7 +843,7 @@ impl Render for ConfigPanel {
                             .when(!has_selection, |this| {
                                 this.child(
                                     div().text_sm().text_color(color(theme::MUTED)).child(
-                                        "Select a provider from the catalog to configure it.",
+                                        "Select a provider preset or a configured provider.",
                                     ),
                                 )
                             })
@@ -732,14 +857,139 @@ impl Render for ConfigPanel {
                                 .child(
                                     self.render_config_field("Base URL (optional)", &self.base_url),
                                 )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(color(theme::MUTED))
+                                                .child("API key (read from .env)"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(color(theme::TEXT))
+                                                .child(if provider_id_value.trim().is_empty() {
+                                                    "Enter a Provider ID to see its env var name."
+                                                        .to_string()
+                                                } else {
+                                                    format!(
+                                                        "Set {env_name} in .env or your environment."
+                                                    )
+                                                }),
+                                        ),
+                                )
                                 .child(self.render_config_field(
-                                    "API key (optional if env var is set)",
-                                    &self.api_key,
-                                ))
-                                .child(self.render_config_field(
-                                    "Models (comma separated, empty uses catalog)",
+                                    "Selected models (comma separated)",
                                     &self.models,
                                 ))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            Button::new("fetch-models")
+                                                .label(if models_loading {
+                                                    "Loading..."
+                                                } else {
+                                                    "Fetch models"
+                                                })
+                                                .small()
+                                                .outline()
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.fetch_models(window, cx);
+                                                })),
+                                        )
+                                        .when_some(models_status, |this, status| {
+                                            this.child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(color(theme::ACCENT))
+                                                    .child(status),
+                                            )
+                                        }),
+                                )
+                                .when_some(models_error, |this, error| {
+                                    this.child(
+                                        div()
+                                            .px_3()
+                                            .py_2()
+                                            .rounded_md()
+                                            .bg(color(theme::ERROR_BG))
+                                            .text_color(color(theme::ERROR))
+                                            .text_xs()
+                                            .child(error),
+                                    )
+                                })
+                                .child(Input::new(&self.model_search).small().w_full())
+                                .when(fetched_count > 0, |this| {
+                                    this.child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .h(px(200.))
+                                            .w_full()
+                                            .rounded_md()
+                                            .border_1()
+                                            .border_color(color(theme::BORDER))
+                                            .p_1()
+                                            .when(filtered_count == 0, |this| {
+                                                this.child(
+                                                    div()
+                                                        .p_2()
+                                                        .text_xs()
+                                                        .text_color(color(theme::MUTED))
+                                                        .child("No models match search"),
+                                                )
+                                            })
+                                            .when(filtered_count > 0, |this| {
+                                                this.child(
+                                                    uniform_list(
+                                                        "fetched-models-list",
+                                                        filtered_count,
+                                                        cx.processor(
+                                                            |panel,
+                                                             range: std::ops::Range<usize>,
+                                                             _window,
+                                                             cx| {
+                                                                let selected_models =
+                                                                    parse_models(
+                                                                        &panel
+                                                                            .models
+                                                                            .read(cx)
+                                                                            .value(),
+                                                                    );
+                                                                range
+                                                                    .filter_map(|ix| {
+                                                                        let model = panel
+                                                                            .filtered_models
+                                                                            .get(ix)?
+                                                                            .clone();
+                                                                        let selected =
+                                                                            selected_models
+                                                                                .contains(&model);
+                                                                        Some(
+                                                                            Self::render_model_row(
+                                                                                model,
+                                                                                selected,
+                                                                                cx,
+                                                                            ),
+                                                                        )
+                                                                    })
+                                                                    .collect::<Vec<_>>()
+                                                            },
+                                                        ),
+                                                    )
+                                                    .flex_1()
+                                                    .min_h(px(0.)),
+                                                )
+                                            }),
+                                    )
+                                })
                                 .child(
                                     div()
                                         .flex()
@@ -755,7 +1005,7 @@ impl Render for ConfigPanel {
                                                     this.save_providers(cx);
                                                 })),
                                         )
-                                        .when(catalog_selection.is_some(), |this| {
+                                        .when(has_preset_selection, |this| {
                                             this.child(
                                                 Button::new("add-provider")
                                                     .label("Add provider")
@@ -763,9 +1013,7 @@ impl Render for ConfigPanel {
                                                     .outline()
                                                     .on_click(cx.listener(
                                                         |this, _, window, cx| {
-                                                            this.add_selected_catalog_provider(
-                                                                window, cx,
-                                                            );
+                                                            this.add_selected_preset(window, cx);
                                                         },
                                                     )),
                                             )

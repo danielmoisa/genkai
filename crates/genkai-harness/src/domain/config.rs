@@ -21,13 +21,17 @@ pub struct LlmProviderConfig {
 }
 
 /// A provider entry that can point at any OpenAI-compatible endpoint.
+///
+/// API keys are never stored here. They are read from `.env` or the process
+/// environment using `api_key_env`, a built-in preset env var, or
+/// `<ID>_API_KEY`.
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, PartialOrd)]
 pub struct ProviderConfig {
     pub id: String,
     #[serde(default)]
     pub name: Option<String>,
     #[serde(default)]
-    pub api_key: String,
+    pub api_key_env: Option<String>,
     #[serde(default)]
     pub base_url: Option<String>,
     #[serde(default)]
@@ -74,11 +78,11 @@ mod tests {
     }
 
     #[test]
-    fn deserializes_provider_catalog_config() {
+    fn deserializes_provider_config() {
         let config: Config = serde_json::from_str(
             r#"{
                 "providers": [
-                    {"id":"openrouter","api_key":"k","models":["anthropic/claude-sonnet-4"]},
+                    {"id":"openrouter","models":["anthropic/claude-sonnet-4"]},
                     {"id":"ollama","base_url":"http://localhost:11434/v1","models":["qwen2.5-coder:7b"]}
                 ]
             }"#,
@@ -97,7 +101,16 @@ mod tests {
                 .as_deref(),
             Some("http://localhost:11434/v1")
         );
-        assert!(config.providers[1].api_key.is_empty());
+    }
+
+    #[test]
+    fn ignores_legacy_inline_api_key_field() {
+        let config: Config = serde_json::from_str(
+            r#"{"providers":[{"id":"custom","api_key":"old","models":["m"]}]}"#,
+        )
+        .unwrap();
+        assert_eq!(config.providers[0].id, "custom");
+        assert_eq!(config.providers[0].api_key_env, None);
     }
 
     #[test]

@@ -160,7 +160,7 @@ fn run_in_dir(temp_dir: &Path, config: PerfConfig) -> Result<PerfReport, String>
     let provider = ProviderConfig {
         id: "perf-local".to_string(),
         name: Some("Perf Local".to_string()),
-        api_key: "perf-key".to_string(),
+        api_key_env: None,
         base_url: Some(base_url),
         models: vec!["perf-model".to_string()],
     };
@@ -184,7 +184,7 @@ fn run_in_dir(temp_dir: &Path, config: PerfConfig) -> Result<PerfReport, String>
         project: None,
         db: Some(db_path.clone()),
     };
-    let choices = resolve_model_choices(&app_config, None, &global)
+    let choices = resolve_model_choices(&app_config, &global)
         .map_err(|err| format!("failed to resolve model choices: {err}"))?;
     let choice = choices
         .into_iter()

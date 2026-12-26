@@ -2,20 +2,17 @@ use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
     rc::Rc,
-    sync::Arc,
     time::Duration,
 };
 
 use cli::{
     config::{
-        ModelChoice, config_write_path, db_catalog_path, open_store, resolve_db_path,
-        resolve_model_choices,
+        ModelChoice, config_write_path, open_store, resolve_db_path, resolve_model_choices,
     },
     messages::title_from_prompt,
 };
 use genkai::{
     Agent,
-    catalog::ModelCatalog,
     domain::{config::Config, project::ProjectConfig},
 };
 use gpui::{
@@ -46,7 +43,6 @@ pub struct AppView {
     sidebar_open: bool,
     config_panel: Entity<ConfigPanel>,
     _config_subscription: Subscription,
-    catalog: Option<Arc<ModelCatalog>>,
     model_choices: Rc<Vec<ModelChoice>>,
     model_selections: HashMap<Uuid, (String, String)>,
     open_model_menu: Option<Uuid>,
@@ -86,12 +82,8 @@ impl AppView {
         let db_path = resolve_db_path(&global);
         let config_path = config_write_path(global.config.as_deref());
         let store = open_store(&global).map_err(|err| err.to_string())?;
-        let catalog_path = db_catalog_path(&global);
-        let catalog = ModelCatalog::load_cache(&catalog_path, Duration::from_secs(24 * 60 * 60))
-            .map(Arc::new);
         let model_choices = Rc::new(
-            resolve_model_choices(&config, catalog.as_deref(), &global)
-                .map_err(|err| err.to_string())?,
+            resolve_model_choices(&config, &global).map_err(|err| err.to_string())?,
         );
         let model_count = model_choices.len();
         let rename = cx.new(|cx| InputState::new(window, cx).placeholder("Rename..."));
@@ -108,8 +100,6 @@ impl AppView {
             ConfigPanel::new(
                 config.clone(),
                 config_path,
-                catalog_path,
-                catalog.clone(),
                 model_count,
                 window,
                 cx,
@@ -132,7 +122,6 @@ impl AppView {
             sidebar_open: false,
             config_panel,
             _config_subscription: config_subscription,
-            catalog,
             model_choices,
             model_selections: HashMap::new(),
             open_model_menu: None,
@@ -434,7 +423,7 @@ impl AppView {
     }
 
     fn refresh_model_choices(&mut self, cx: &mut Context<Self>) {
-        match resolve_model_choices(&self.config, self.catalog.as_deref(), &self.global_args) {
+        match resolve_model_choices(&self.config, &self.global_args) {
             Ok(choices) => {
                 self.model_choices = Rc::new(choices);
                 let count = self.model_choices.len();
@@ -742,7 +731,10 @@ impl AppView {
         if choice.api_key.trim().is_empty() {
             self.errors.insert(
                 session_id,
-                format!("API key not set for provider: {}", choice.provider_name),
+                format!(
+                    "API key not set for provider: {}. Add its key to .env.",
+                    choice.provider_name
+                ),
             );
             cx.notify();
             return;
@@ -895,11 +887,6 @@ impl AppView {
             }
             ConfigPanelEvent::ConfigSaved(config) => {
                 self.config = config.clone();
-                self.refresh_model_choices(cx);
-                cx.notify();
-            }
-            ConfigPanelEvent::CatalogChanged(catalog) => {
-                self.catalog = Some(catalog.clone());
                 self.refresh_model_choices(cx);
                 cx.notify();
             }
