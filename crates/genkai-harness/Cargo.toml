@@ -1,16 +1,16 @@
 [package]
-name = "cli"
+name = "genkai-harness"
 version.workspace = true
 edition.workspace = true
 
-[[bin]]
-name = "genkai"
-path = "src/main.rs"
-
 [dependencies]
-clap.workspace = true
-genkai.workspace = true
 memory.workspace = true
+reqwest.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
+tracing.workspace = true
 uuid.workspace = true
+
+[dev-dependencies]
+dotenvy = "0.15.7"
