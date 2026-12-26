@@ -1,7 +1,8 @@
 use std::rc::Rc;
 
 use cli::messages::render_message;
-use gpui::{App, IntoElement, RenderOnce, ScrollHandle, Window, div, prelude::*};
+use gpui::{App, ElementId, IntoElement, RenderOnce, ScrollHandle, Window, div, prelude::*};
+use gpui_kit::component::text::TextView;
 use memory::chat::ChatMessage;
 
 use crate::{
@@ -61,13 +62,20 @@ impl RenderOnce for MessageList {
                         ),
                 )
             })
-            .children(visible_messages(&self.messages).map(render_bubble))
+            .children(
+                visible_messages(&self.messages)
+                    .enumerate()
+                    .map(|(ix, message)| render_bubble(self.ix, ix, message)),
+            )
     }
 }
 
-fn render_bubble(message: &ChatMessage) -> impl IntoElement {
-    let text = render_message(message);
+fn message_text(column: usize, ix: usize, message: &ChatMessage) -> TextView {
+    let id = ElementId::from(("message", column));
+    TextView::markdown((id, ix.to_string()), render_message(message)).selectable(true)
+}
 
+fn render_bubble(column: usize, ix: usize, message: &ChatMessage) -> impl IntoElement {
     match message {
         ChatMessage::User { .. } => div().flex().justify_end().child(
             div()
@@ -77,7 +85,7 @@ fn render_bubble(message: &ChatMessage) -> impl IntoElement {
                 .rounded_md()
                 .bg(color(theme::SELECTED_BG))
                 .text_color(color(theme::TEXT))
-                .child(text),
+                .child(message_text(column, ix, message)),
         ),
         ChatMessage::Tool { .. } => div()
             .flex()
@@ -96,9 +104,7 @@ fn render_bubble(message: &ChatMessage) -> impl IntoElement {
                     .text_color(color(theme::ACCENT))
                     .child("tool"),
             )
-            .child(div().text_color(color(theme::TEXT)).child(text)),
-        _ => div()
-            .px_1()
-            .child(div().text_color(color(theme::TEXT)).child(text)),
+            .child(message_text(column, ix, message)),
+        _ => div().px_1().child(message_text(column, ix, message)),
     }
 }

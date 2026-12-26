@@ -19,16 +19,15 @@ use genkai::{
     domain::{config::Config, project::ProjectConfig},
 };
 use gpui::{
-    Context, Entity, FocusHandle, KeyDownEvent, MouseDownEvent, Render, ScrollHandle, Subscription,
-    Task, Window, div, prelude::*, px,
+    Context, Entity, Render, ScrollHandle, Subscription, Task, Window, div, prelude::*, px,
 };
+use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use memory::{SessionStore, chat::ChatMessage, session::Session};
 use uuid::Uuid;
 
 use crate::{
     components::{SessionColumn, Sidebar, SidebarSession, Titlebar, WorkspaceTab, WorkspaceView},
     config_panel::{ConfigPanel, ConfigPanelEvent},
-    input::{backspace, insert_char, is_paste_shortcut, should_submit},
     theme::{self, WINDOW_RADIUS, color},
     workspace::{Workspace, build_workspaces},
 };
@@ -52,21 +51,24 @@ pub struct AppView {
     known_sessions: HashSet<Uuid>,
     selected: Option<Uuid>,
     messages: HashMap<Uuid, Rc<Vec<ChatMessage>>>,
-    prompts: HashMap<Uuid, String>,
-    prompt_focuses: HashMap<Uuid, FocusHandle>,
+    prompts: HashMap<Uuid, Entity<TextareaState>>,
+    prompt_subscriptions: HashMap<Uuid, Subscription>,
     scrolls: HashMap<Uuid, ScrollHandle>,
-    rename: String,
+    rename: Entity<InputState>,
+    _rename_subscription: Subscription,
     running: HashMap<Uuid, Task<()>>,
     errors: HashMap<Uuid, String>,
     status: Option<String>,
-    pub prompt_focus: FocusHandle,
-    rename_focus: FocusHandle,
     columns_scroll: ScrollHandle,
     refresh_task: Option<Task<()>>,
 }
 
 impl AppView {
-    pub fn new(global: cli::args::GlobalArgs, cx: &mut Context<Self>) -> Result<Self, String> {
+    pub fn new(
+        global: cli::args::GlobalArgs,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<Self, String> {
         let config =
             cli::config::load_config(global.config.as_deref()).map_err(|err| err.to_string())?;
         let current_dir = std::env::current_dir()
@@ -84,6 +86,16 @@ impl AppView {
                 .map_err(|err| err.to_string())?,
         );
         let model_count = model_choices.len();
+        let rename = cx.new(|cx| InputState::new(window, cx).placeholder("Rename..."));
+        let rename_subscription =
+            cx.subscribe_in(&rename, window, |app, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    app.rename_selected(window, cx);
+                    if let Some(id) = app.selected {
+                        app.focus_session_prompt(id, window, cx);
+                    }
+                }
+            });
         let config_panel = cx.new(|cx| {
             ConfigPanel::new(
                 config.clone(),
@@ -91,6 +103,7 @@ impl AppView {
                 catalog_path,
                 catalog.clone(),
                 model_count,
+                window,
                 cx,
             )
         });
@@ -121,39 +134,36 @@ impl AppView {
             selected: None,
             messages: HashMap::new(),
             prompts: HashMap::new(),
-            prompt_focuses: HashMap::new(),
+            prompt_subscriptions: HashMap::new(),
             scrolls: HashMap::new(),
-            rename: String::new(),
+            rename,
+            _rename_subscription: rename_subscription,
             running: HashMap::new(),
             errors: HashMap::new(),
             status: None,
-            prompt_focus: cx.focus_handle(),
-            rename_focus: cx.focus_handle(),
             columns_scroll: ScrollHandle::new(),
             refresh_task: None,
         };
-        app.refresh_sessions();
+        app.refresh_sessions(window, cx);
         let selected = app
             .workspaces
             .get(app.active_workspace)
             .and_then(|workspace| workspace.selected);
         if let Some(id) = selected {
             app.selected = Some(id);
-            app.rename = app
+            let title = app
                 .sessions
                 .iter()
                 .find(|session| session.id == id)
                 .and_then(|session| session.title.clone())
                 .unwrap_or_default();
-        }
-        let session_ids: Vec<Uuid> = app.sessions.iter().map(|session| session.id).collect();
-        for id in session_ids {
-            app.ensure_session_state(id, cx);
+            app.set_rename(&title, window, cx);
+            app.focus_session_prompt(id, window, cx);
         }
         Ok(app)
     }
 
-    fn refresh_sessions(&mut self) {
+    fn refresh_sessions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.store.list_sessions() {
             Ok(mut sessions) => {
                 for session in &sessions {
@@ -236,7 +246,11 @@ impl AppView {
                     self.selected = active.and_then(|workspace| workspace.selected);
                 }
                 if self.selected.is_none() {
-                    self.rename.clear();
+                    self.set_rename("", window, cx);
+                }
+                let ids: Vec<Uuid> = self.sessions.iter().map(|session| session.id).collect();
+                for id in ids {
+                    self.ensure_session_state(id, window, cx);
                 }
             }
             Err(err) => self.set_status(format!("failed to list sessions: {err}")),
@@ -266,20 +280,37 @@ impl AppView {
             .or_else(|| self.workspaces.get(self.active_workspace))
     }
 
-    fn ensure_session_state(&mut self, id: Uuid, cx: &mut Context<Self>) {
-        self.prompts.entry(id).or_default();
+    fn ensure_session_state(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
         self.scrolls.entry(id).or_insert_with(ScrollHandle::new);
-        if !self.prompt_focuses.contains_key(&id) {
-            let handle = if self.prompt_focuses.is_empty() {
-                self.prompt_focus.clone()
-            } else {
-                cx.focus_handle()
-            };
-            self.prompt_focuses.insert(id, handle);
+        if !self.prompts.contains_key(&id) {
+            let prompt = cx.new(|cx| {
+                TextareaState::new(window, cx)
+                    .placeholder("Send a prompt to this agent...")
+                    .auto_grow(1, 6)
+                    .submit_on_enter(true)
+            });
+            let subscription = cx.subscribe_in(
+                &prompt,
+                window,
+                move |app, _, event: &InputEvent, window, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        app.send_session(id, window, cx);
+                    }
+                },
+            );
+            self.prompts.insert(id, prompt);
+            self.prompt_subscriptions.insert(id, subscription);
         }
         if !self.messages.contains_key(&id) {
             self.reload_messages_for(id);
         }
+    }
+
+    fn set_rename(&self, value: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let rename = self.rename.clone();
+        rename.update(cx, |state, cx| {
+            state.set_value(value.to_string(), window, cx)
+        });
     }
 
     fn reload_messages_for(&mut self, id: Uuid) {
@@ -301,7 +332,7 @@ impl AppView {
         }
         if index == self.active_workspace {
             if let Some(id) = self.selected {
-                self.ensure_session_state(id, cx);
+                self.ensure_session_state(id, window, cx);
                 self.focus_session_prompt(id, window, cx);
                 cx.notify();
             }
@@ -311,21 +342,22 @@ impl AppView {
         self.show_config = false;
         self.open_model_menu = None;
         self.status = None;
-        self.rename.clear();
+        self.set_rename("", window, cx);
         let selected = self
             .workspaces
             .get(index)
             .and_then(|workspace| workspace.selected);
         self.set_selected(selected);
         if let Some(id) = selected {
-            self.ensure_session_state(id, cx);
+            self.ensure_session_state(id, window, cx);
             self.reload_messages_for(id);
-            self.rename = self
+            let title = self
                 .sessions
                 .iter()
                 .find(|session| session.id == id)
                 .and_then(|session| session.title.clone())
                 .unwrap_or_default();
+            self.set_rename(&title, window, cx);
             if let Some(scroll) = self.scrolls.get(&id) {
                 scroll.scroll_to_bottom();
             }
@@ -393,21 +425,22 @@ impl AppView {
     }
 
     fn focus_session_prompt(&self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(handle) = self.prompt_focuses.get(&id).cloned() {
-            window.focus(&handle, cx);
+        if let Some(prompt) = self.prompts.get(&id).cloned() {
+            prompt.update(cx, |state, cx| state.focus(window, cx));
         }
     }
 
     fn activate_column(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
-        self.ensure_session_state(id, cx);
+        self.ensure_session_state(id, window, cx);
         if self.selected != Some(id) {
             self.set_selected(Some(id));
-            self.rename = self
+            let title = self
                 .sessions
                 .iter()
                 .find(|session| session.id == id)
                 .and_then(|session| session.title.clone())
                 .unwrap_or_default();
+            self.set_rename(&title, window, cx);
             self.status = None;
         }
         self.focus_session_prompt(id, window, cx);
@@ -421,14 +454,15 @@ impl AppView {
             workspace.columns.push(id);
         }
         self.show_config = false;
-        self.ensure_session_state(id, cx);
+        self.ensure_session_state(id, window, cx);
         self.set_selected(Some(id));
-        self.rename = self
+        let title = self
             .sessions
             .iter()
             .find(|session| session.id == id)
             .and_then(|session| session.title.clone())
             .unwrap_or_default();
+        self.set_rename(&title, window, cx);
         self.status = None;
         self.reload_messages_for(id);
         if let Some(scroll) = self.scrolls.get(&id) {
@@ -477,18 +511,19 @@ impl AppView {
             self.status = None;
             match next {
                 Some(next) => {
-                    self.ensure_session_state(next, cx);
-                    self.rename = self
+                    self.ensure_session_state(next, window, cx);
+                    let title = self
                         .sessions
                         .iter()
                         .find(|session| session.id == next)
                         .and_then(|session| session.title.clone())
                         .unwrap_or_default();
+                    self.set_rename(&title, window, cx);
                     self.reload_messages_for(next);
                     self.focus_session_prompt(next, window, cx);
                 }
                 None => {
-                    self.rename.clear();
+                    self.set_rename("", window, cx);
                 }
             }
         }
@@ -520,12 +555,12 @@ impl AppView {
         {
             Ok(session) => {
                 self.show_config = false;
-                self.rename.clear();
+                self.set_rename("", window, cx);
                 self.status = None;
                 self.errors.remove(&session.id);
-                self.refresh_sessions();
+                self.refresh_sessions(window, cx);
                 self.set_selected(Some(session.id));
-                self.ensure_session_state(session.id, cx);
+                self.ensure_session_state(session.id, window, cx);
                 if let Some(ix) = self
                     .workspaces
                     .get(self.active_workspace)
@@ -558,7 +593,7 @@ impl AppView {
             Ok(_) => {
                 self.messages.remove(&id);
                 self.prompts.remove(&id);
-                self.prompt_focuses.remove(&id);
+                self.prompt_subscriptions.remove(&id);
                 self.scrolls.remove(&id);
                 self.errors.remove(&id);
                 if self.open_model_menu == Some(id) {
@@ -569,21 +604,22 @@ impl AppView {
                     workspace.columns.retain(|column| *column != id);
                 }
                 self.known_sessions.remove(&id);
-                self.rename.clear();
+                self.set_rename("", window, cx);
                 self.status = None;
-                self.refresh_sessions();
+                self.refresh_sessions(window, cx);
                 let next = self
                     .current_workspace()
                     .and_then(|workspace| workspace.columns.first().copied());
                 self.set_selected(next);
                 if let Some(next) = next {
-                    self.ensure_session_state(next, cx);
-                    self.rename = self
+                    self.ensure_session_state(next, window, cx);
+                    let title = self
                         .sessions
                         .iter()
                         .find(|session| session.id == next)
                         .and_then(|session| session.title.clone())
                         .unwrap_or_default();
+                    self.set_rename(&title, window, cx);
                     self.columns_scroll.scroll_to_item(0);
                     self.focus_session_prompt(next, window, cx);
                 }
@@ -593,20 +629,20 @@ impl AppView {
         cx.notify();
     }
 
-    fn rename_selected(&mut self, cx: &mut Context<Self>) {
+    fn rename_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.selected else {
             return;
         };
-        let title = self.rename.trim();
+        let title = self.rename.read(cx).value().trim().to_string();
         if title.is_empty() {
             self.set_status("title cannot be empty".to_string());
             cx.notify();
             return;
         }
-        match self.store.rename_session(id, Some(title)) {
+        match self.store.rename_session(id, Some(&title)) {
             Ok(true) => {
                 self.status = None;
-                self.refresh_sessions();
+                self.refresh_sessions(window, cx);
             }
             Ok(false) => self.set_status(format!("session not found: {id}")),
             Err(err) => self.set_status(format!("failed to rename session: {err}")),
@@ -624,7 +660,10 @@ impl AppView {
         let prompt = self
             .prompts
             .get(&session_id)
-            .map(|value| value.trim().to_string())
+            .map(|state| {
+                let value = state.read(cx).value();
+                value.trim().to_string()
+            })
             .unwrap_or_default();
         if prompt.is_empty() {
             return;
@@ -646,7 +685,12 @@ impl AppView {
             return;
         }
 
-        self.prompts.insert(session_id, String::new());
+        if let Some(prompt) = self.prompts.get(&session_id).cloned() {
+            prompt.update(cx, |state, cx| {
+                state.set_value("", window, cx);
+                state.focus(window, cx);
+            });
+        }
         let title = self
             .sessions
             .iter()
@@ -657,17 +701,18 @@ impl AppView {
             let _ = self.store.rename_session(session_id, generated.as_deref());
         }
         if self.selected == Some(session_id) {
-            self.rename = self
+            let title = self
                 .sessions
                 .iter()
                 .find(|session| session.id == session_id)
                 .and_then(|session| session.title.clone())
                 .or_else(|| title_from_prompt(&prompt))
                 .unwrap_or_default();
+            self.set_rename(&title, window, cx);
         }
         self.errors.remove(&session_id);
-        self.refresh_sessions();
-        self.ensure_session_state(session_id, cx);
+        self.refresh_sessions(window, cx);
+        self.ensure_session_state(session_id, window, cx);
         self.reload_messages_for(session_id);
         if let Some(scroll) = self.scrolls.get(&session_id) {
             scroll.scroll_to_bottom();
@@ -699,9 +744,9 @@ impl AppView {
                 })
                 .await;
 
-            this.update_in(cx, |app, _window, cx| {
+            this.update_in(cx, |app, window, cx| {
                 app.running.remove(&session_id);
-                app.refresh_sessions();
+                app.refresh_sessions(window, cx);
                 match outcome {
                     Ok(_) => {
                         app.errors.remove(&session_id);
@@ -732,12 +777,12 @@ impl AppView {
                     .timer(Duration::from_millis(350))
                     .await;
                 let alive = this
-                    .update_in(cx, |app, _window, cx| {
+                    .update_in(cx, |app, window, cx| {
                         if app.running.is_empty() {
                             app.refresh_task = None;
                             return false;
                         }
-                        app.refresh_sessions();
+                        app.refresh_sessions(window, cx);
                         let running_ids: Vec<Uuid> = app.running.keys().copied().collect();
                         for id in running_ids {
                             app.reload_messages_for(id);
@@ -754,107 +799,6 @@ impl AppView {
                 }
             }
         }));
-    }
-
-    fn focus_prompt_for(
-        &mut self,
-        id: Uuid,
-        _: &MouseDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.selected = Some(id);
-        self.rename = self
-            .sessions
-            .iter()
-            .find(|session| session.id == id)
-            .and_then(|session| session.title.clone())
-            .unwrap_or_default();
-        self.status = None;
-        self.ensure_session_state(id, cx);
-        self.focus_session_prompt(id, window, cx);
-        cx.notify();
-    }
-
-    fn focus_rename(&mut self, _: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.rename_focus, cx);
-        cx.notify();
-    }
-
-    fn on_prompt_key_for(
-        &mut self,
-        id: Uuid,
-        event: &KeyDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let keystroke = &event.keystroke;
-        if should_submit(&keystroke.key, keystroke.modifiers.shift) {
-            self.send_session(id, window, cx);
-            return;
-        }
-        if is_paste_shortcut(
-            &keystroke.key,
-            keystroke.modifiers.control,
-            keystroke.modifiers.platform,
-        ) {
-            if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                self.prompts.entry(id).or_default().push_str(&text);
-            }
-            cx.notify();
-            return;
-        }
-        if keystroke.key == "enter" {
-            self.prompts.entry(id).or_default().push('\n');
-            cx.notify();
-            return;
-        }
-        if keystroke.key == "backspace" {
-            backspace(self.prompts.entry(id).or_default());
-            cx.notify();
-            return;
-        }
-        if keystroke.modifiers.control || keystroke.modifiers.platform || keystroke.modifiers.alt {
-            return;
-        }
-        if let Some(text) = keystroke.key_char.as_deref() {
-            insert_char(self.prompts.entry(id).or_default(), text);
-            cx.notify();
-        }
-    }
-
-    fn on_rename_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let keystroke = &event.keystroke;
-        if should_submit(&keystroke.key, keystroke.modifiers.shift) {
-            self.rename_selected(cx);
-            if let Some(id) = self.selected {
-                self.focus_session_prompt(id, window, cx);
-            }
-            return;
-        }
-        if is_paste_shortcut(
-            &keystroke.key,
-            keystroke.modifiers.control,
-            keystroke.modifiers.platform,
-        ) {
-            if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                self.rename.push_str(&text.replace('\n', " "));
-            }
-            cx.notify();
-            return;
-        }
-        if keystroke.key == "backspace" {
-            backspace(&mut self.rename);
-            cx.notify();
-            return;
-        }
-        if keystroke.modifiers.control || keystroke.modifiers.platform || keystroke.modifiers.alt {
-            return;
-        }
-        if let Some(text) = keystroke.key_char.as_deref() {
-            insert_char(&mut self.rename, text);
-            cx.notify();
-        }
     }
 
     fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
@@ -935,7 +879,6 @@ impl AppView {
             self.show_config,
             self.model_choices.len(),
             self.db_path.display().to_string(),
-            self.rename_focus.clone(),
         )
         .on_new_session({
             let weak = weak.clone();
@@ -951,8 +894,8 @@ impl AppView {
         })
         .on_rename({
             let weak = weak.clone();
-            move |_, _, cx| {
-                let _ = weak.update(cx, |app, cx| app.rename_selected(cx));
+            move |_, window, cx| {
+                let _ = weak.update(cx, |app, cx| app.rename_selected(window, cx));
             }
         })
         .on_delete({
@@ -973,21 +916,9 @@ impl AppView {
                 let _ = weak.update(cx, |app, cx| app.toggle_sidebar(cx));
             }
         })
-        .on_rename_focus({
-            let weak = weak.clone();
-            move |event, window, cx| {
-                let _ = weak.update(cx, |app, cx| app.focus_rename(event, window, cx));
-            }
-        })
-        .on_rename_key({
-            let weak = weak.clone();
-            move |event, window, cx| {
-                let _ = weak.update(cx, |app, cx| app.on_rename_key(event, window, cx));
-            }
-        })
     }
 
-    fn render_workspace(&self, window: &Window, cx: &mut Context<Self>) -> WorkspaceView {
+    fn render_workspace(&self, cx: &mut Context<Self>) -> WorkspaceView {
         let columns = self
             .current_workspace()
             .map(|workspace| workspace.columns.clone())
@@ -997,8 +928,9 @@ impl AppView {
             .enumerate()
             .filter_map(|(ix, id)| {
                 let session = self.sessions.iter().find(|session| session.id == *id)?;
+                let prompt = self.prompts.get(id).cloned()?;
                 Some(
-                    self.render_session_column(ix, session, window, cx)
+                    self.render_session_column(ix, session, prompt, cx)
                         .into_any_element(),
                 )
             })
@@ -1033,7 +965,7 @@ impl AppView {
         &self,
         ix: usize,
         session: &Session,
-        window: &Window,
+        prompt: Entity<TextareaState>,
         cx: &mut Context<Self>,
     ) -> SessionColumn {
         let id = session.id;
@@ -1047,13 +979,6 @@ impl AppView {
         let short_id = id.to_string();
         let short_id = short_id[..8.min(short_id.len())].to_string();
         let messages = self.messages.get(&id).cloned().unwrap_or_default();
-        let prompt = self.prompts.get(&id).cloned().unwrap_or_default();
-        let focus = self
-            .prompt_focuses
-            .get(&id)
-            .cloned()
-            .unwrap_or_else(|| self.prompt_focus.clone());
-        let focused = focus.is_focused(window);
         let scroll = self
             .scrolls
             .get(&id)
@@ -1091,8 +1016,6 @@ impl AppView {
             error,
             messages,
             prompt,
-            focus,
-            focused,
             scroll,
             model_choices,
             current_model,
@@ -1126,18 +1049,6 @@ impl AppView {
             let weak = weak.clone();
             move |_, window, cx| {
                 let _ = weak.update(cx, |app, cx| app.close_column(id, window, cx));
-            }
-        })
-        .on_prompt_mouse_down({
-            let weak = weak.clone();
-            move |event, window, cx| {
-                let _ = weak.update(cx, |app, cx| app.focus_prompt_for(id, event, window, cx));
-            }
-        })
-        .on_prompt_key({
-            let weak = weak.clone();
-            move |event, window, cx| {
-                let _ = weak.update(cx, |app, cx| app.on_prompt_key_for(id, event, window, cx));
             }
         })
         .on_send({
@@ -1198,7 +1109,7 @@ impl Render for AppView {
                     .child(if self.show_config {
                         self.config_panel.clone().into_any_element()
                     } else {
-                        self.render_workspace(window, cx).into_any_element()
+                        self.render_workspace(cx).into_any_element()
                     }),
             )
     }

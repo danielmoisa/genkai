@@ -2,8 +2,13 @@ use std::rc::Rc;
 
 use cli::config::ModelChoice;
 use gpui::{
-    App, ClickEvent, CursorStyle, FocusHandle, IntoElement, KeyDownEvent, MouseButton,
-    MouseDownEvent, RenderOnce, ScrollHandle, Window, div, prelude::*, px,
+    App, ClickEvent, Entity, IntoElement, MouseButton, MouseDownEvent, RenderOnce, ScrollHandle,
+    Window, div, prelude::*, px,
+};
+use gpui_kit::component::{
+    Disableable, Sizable,
+    button::{Button, ButtonVariants},
+    input::{Textarea, TextareaState},
 };
 use memory::chat::ChatMessage;
 
@@ -14,7 +19,6 @@ use crate::{
 
 type ClickListener = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 type MouseDownListener = Rc<dyn Fn(&MouseDownEvent, &mut Window, &mut App)>;
-type KeyDownListener = Rc<dyn Fn(&KeyDownEvent, &mut Window, &mut App)>;
 type SelectModelListener = Rc<dyn Fn(String, String, &mut Window, &mut App)>;
 
 #[derive(IntoElement)]
@@ -28,9 +32,7 @@ pub struct SessionColumn {
     is_running: bool,
     error: Option<String>,
     messages: Rc<Vec<ChatMessage>>,
-    prompt: String,
-    focus: FocusHandle,
-    focused: bool,
+    prompt: Entity<TextareaState>,
     scroll: ScrollHandle,
     model_choices: Rc<Vec<ModelChoice>>,
     current_model: Option<ModelChoice>,
@@ -40,8 +42,6 @@ pub struct SessionColumn {
     on_move_left: Option<ClickListener>,
     on_move_right: Option<ClickListener>,
     on_close: Option<ClickListener>,
-    on_prompt_mouse_down: Option<MouseDownListener>,
-    on_prompt_key: Option<KeyDownListener>,
     on_send: Option<ClickListener>,
     on_toggle_model_menu: Option<ClickListener>,
     on_select_model: Option<SelectModelListener>,
@@ -59,9 +59,7 @@ impl SessionColumn {
         is_running: bool,
         error: Option<String>,
         messages: Rc<Vec<ChatMessage>>,
-        prompt: String,
-        focus: FocusHandle,
-        focused: bool,
+        prompt: Entity<TextareaState>,
         scroll: ScrollHandle,
         model_choices: Rc<Vec<ModelChoice>>,
         current_model: Option<ModelChoice>,
@@ -78,8 +76,6 @@ impl SessionColumn {
             error,
             messages,
             prompt,
-            focus,
-            focused,
             scroll,
             model_choices,
             current_model,
@@ -89,8 +85,6 @@ impl SessionColumn {
             on_move_left: None,
             on_move_right: None,
             on_close: None,
-            on_prompt_mouse_down: None,
-            on_prompt_key: None,
             on_send: None,
             on_toggle_model_menu: None,
             on_select_model: None,
@@ -137,22 +131,6 @@ impl SessionColumn {
         self
     }
 
-    pub fn on_prompt_mouse_down(
-        mut self,
-        listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.on_prompt_mouse_down = Some(Rc::new(listener));
-        self
-    }
-
-    pub fn on_prompt_key(
-        mut self,
-        listener: impl Fn(&KeyDownEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.on_prompt_key = Some(Rc::new(listener));
-        self
-    }
-
     pub fn on_send(
         mut self,
         listener: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -187,9 +165,6 @@ impl SessionColumn {
         let menu_open = self.menu_open;
         let busy = self.is_running;
         let error = self.error.clone();
-        let focused = self.focused;
-        let prompt = self.prompt.clone();
-        let focus = self.focus.clone();
         let ix = self.ix;
         let current_model = self.current_model.clone();
         let model_choices = self.model_choices.clone();
@@ -346,72 +321,23 @@ impl SessionColumn {
                     .flex()
                     .items_end()
                     .gap_2()
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .bg(color(theme::INPUT_BG))
-                    .border_1()
-                    .border_color(color(if focused {
-                        theme::ACCENT
-                    } else {
-                        theme::BORDER
-                    }))
                     .child(
-                        div()
-                            .id(("prompt-input", ix))
+                        Textarea::new(&self.prompt)
+                            .small()
                             .flex_1()
                             .min_w(px(0.))
-                            .min_h(px(24.))
-                            .max_h(px(160.))
-                            .overflow_y_scroll()
-                            .cursor(CursorStyle::IBeam)
-                            .track_focus(&focus)
-                            .when_some(self.on_prompt_mouse_down.clone(), |this, listener| {
-                                this.on_mouse_down(MouseButton::Left, move |event, window, cx| {
-                                    listener(event, window, cx)
-                                })
-                            })
-                            .when_some(self.on_prompt_key.clone(), |this, listener| {
-                                this.on_key_down(move |event, window, cx| {
-                                    listener(event, window, cx)
-                                })
-                            })
-                            .child(if prompt.is_empty() {
-                                div()
-                                    .text_color(color(theme::MUTED))
-                                    .child("Send a prompt to this agent...")
-                            } else {
-                                div().text_color(color(theme::TEXT)).child(format!(
-                                    "{}{}",
-                                    prompt,
-                                    if focused { "▌" } else { "" }
-                                ))
-                            }),
+                            .px_2()
+                            .py_1(),
                     )
                     .child(
-                        div()
-                            .id(("send-prompt", ix))
-                            .px_3()
-                            .py_1()
-                            .rounded_md()
-                            .flex_none()
-                            .bg(color(if busy {
-                                theme::SELECTED_BG
-                            } else {
-                                theme::ACCENT
-                            }))
-                            .text_color(color(if busy {
-                                theme::MUTED
-                            } else {
-                                theme::SIDEBAR_BG
-                            }))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_xs()
-                            .cursor_pointer()
+                        Button::new(("send-prompt", ix))
+                            .label(if busy { "Running..." } else { "Send" })
+                            .small()
+                            .primary()
+                            .disabled(busy)
                             .when_some(self.on_send.clone(), |this, listener| {
                                 this.on_click(move |event, window, cx| listener(event, window, cx))
-                            })
-                            .child(if busy { "Running..." } else { "Send" }),
+                            }),
                     ),
             )
             .child(

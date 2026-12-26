@@ -1,8 +1,10 @@
 use std::rc::Rc;
 
-use gpui::{
-    App, ClickEvent, CursorStyle, FocusHandle, IntoElement, KeyDownEvent, MouseButton,
-    MouseDownEvent, RenderOnce, Window, div, prelude::*, px,
+use gpui::{App, ClickEvent, Entity, IntoElement, RenderOnce, Window, div, prelude::*, px};
+use gpui_kit::component::{
+    Selectable, Sizable,
+    button::{Button, ButtonVariants},
+    input::{Input, InputState},
 };
 use uuid::Uuid;
 
@@ -19,8 +21,6 @@ pub struct SidebarSession {
 
 type ClickListener = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 type SessionClickListener = Rc<dyn Fn(Uuid, &mut Window, &mut App)>;
-type MouseDownListener = Rc<dyn Fn(&MouseDownEvent, &mut Window, &mut App)>;
-type KeyDownListener = Rc<dyn Fn(&KeyDownEvent, &mut Window, &mut App)>;
 
 #[derive(IntoElement)]
 pub struct Sidebar {
@@ -28,20 +28,17 @@ pub struct Sidebar {
     workspace_name: String,
     sessions: Vec<SidebarSession>,
     running_count: usize,
-    rename: String,
+    rename: Entity<InputState>,
     status: Option<String>,
     show_config: bool,
     model_count: usize,
     db_path: String,
-    rename_focus: FocusHandle,
     on_new_session: Option<ClickListener>,
     on_select_session: Option<SessionClickListener>,
     on_rename: Option<ClickListener>,
     on_delete: Option<ClickListener>,
     on_toggle_config: Option<ClickListener>,
     on_close: Option<ClickListener>,
-    on_rename_focus: Option<MouseDownListener>,
-    on_rename_key: Option<KeyDownListener>,
 }
 
 impl Sidebar {
@@ -51,12 +48,11 @@ impl Sidebar {
         workspace_name: String,
         sessions: Vec<SidebarSession>,
         running_count: usize,
-        rename: String,
+        rename: Entity<InputState>,
         status: Option<String>,
         show_config: bool,
         model_count: usize,
         db_path: String,
-        rename_focus: FocusHandle,
     ) -> Self {
         Self {
             selected,
@@ -68,15 +64,12 @@ impl Sidebar {
             show_config,
             model_count,
             db_path,
-            rename_focus,
             on_new_session: None,
             on_select_session: None,
             on_rename: None,
             on_delete: None,
             on_toggle_config: None,
             on_close: None,
-            on_rename_focus: None,
-            on_rename_key: None,
         }
     }
 
@@ -127,22 +120,6 @@ impl Sidebar {
         self.on_close = Some(Rc::new(listener));
         self
     }
-
-    pub fn on_rename_focus(
-        mut self,
-        listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.on_rename_focus = Some(Rc::new(listener));
-        self
-    }
-
-    pub fn on_rename_key(
-        mut self,
-        listener: impl Fn(&KeyDownEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.on_rename_key = Some(Rc::new(listener));
-        self
-    }
 }
 
 impl RenderOnce for Sidebar {
@@ -186,43 +163,27 @@ impl RenderOnce for Sidebar {
                             .items_center()
                             .gap_2()
                             .child(
-                                div()
-                                    .id("new-session")
-                                    .px_2()
-                                    .py_1()
-                                    .rounded_md()
-                                    .bg(color(theme::SELECTED_BG))
-                                    .text_color(color(theme::ACCENT))
-                                    .text_xs()
-                                    .cursor_pointer()
-                                    .hover(|style| style.bg(color(theme::HOVER_BG)))
+                                Button::new("new-session")
+                                    .label("+ Thread")
+                                    .small()
+                                    .primary()
+                                    .outline()
                                     .when_some(self.on_new_session.clone(), |this, listener| {
                                         this.on_click(move |event, window, cx| {
                                             listener(event, window, cx)
                                         })
-                                    })
-                                    .child("+ Thread"),
+                                    }),
                             )
                             .child(
-                                div()
-                                    .id("close-sidebar")
-                                    .px_2()
-                                    .py_1()
-                                    .rounded_md()
-                                    .text_xs()
-                                    .text_color(color(theme::MUTED))
-                                    .cursor_pointer()
-                                    .hover(|style| {
-                                        style
-                                            .bg(color(theme::HOVER_BG))
-                                            .text_color(color(theme::TEXT))
-                                    })
+                                Button::new("close-sidebar")
+                                    .label("✕")
+                                    .small()
+                                    .ghost()
                                     .when_some(self.on_close.clone(), |this, listener| {
                                         this.on_click(move |event, window, cx| {
                                             listener(event, window, cx)
                                         })
-                                    })
-                                    .child("✕"),
+                                    }),
                             ),
                     ),
             )
@@ -345,8 +306,9 @@ impl RenderOnce for Sidebar {
                     })),
             )
             .when(self.selected.is_some(), |this| {
-                let rename_focus_listener = self.on_rename_focus.clone();
-                let rename_key_listener = self.on_rename_key.clone();
+                let rename_input = self.rename.clone();
+                let rename_listener = self.on_rename.clone();
+                let delete_listener = self.on_delete.clone();
                 this.child(
                     div()
                         .flex()
@@ -355,76 +317,34 @@ impl RenderOnce for Sidebar {
                         .pt_2()
                         .border_t_1()
                         .border_color(color(theme::BORDER))
-                        .child(
-                            div()
-                                .id("rename-input")
-                                .px_2()
-                                .py_1()
-                                .rounded_md()
-                                .bg(color(theme::INPUT_BG))
-                                .border_1()
-                                .border_color(color(theme::BORDER))
-                                .text_xs()
-                                .cursor(CursorStyle::IBeam)
-                                .track_focus(&self.rename_focus)
-                                .when_some(rename_focus_listener, |this, listener| {
-                                    this.on_mouse_down(
-                                        MouseButton::Left,
-                                        move |event, window, cx| listener(event, window, cx),
-                                    )
-                                })
-                                .when_some(rename_key_listener, |this, listener| {
-                                    this.on_key_down(move |event, window, cx| {
-                                        listener(event, window, cx)
-                                    })
-                                })
-                                .child(if self.rename.is_empty() {
-                                    div().text_color(color(theme::MUTED)).child("Rename...")
-                                } else {
-                                    div()
-                                        .text_color(color(theme::TEXT))
-                                        .child(self.rename.clone())
-                                }),
-                        )
+                        .child(Input::new(&rename_input).small().w_full())
                         .child(
                             div()
                                 .flex()
                                 .items_center()
                                 .gap_2()
                                 .child(
-                                    div()
-                                        .id("rename-session")
-                                        .px_2()
-                                        .py_1()
-                                        .rounded_md()
-                                        .bg(color(theme::SELECTED_BG))
-                                        .text_color(color(theme::TEXT))
-                                        .text_xs()
-                                        .cursor_pointer()
-                                        .hover(|style| style.bg(color(theme::HOVER_BG)))
-                                        .when_some(self.on_rename.clone(), |this, listener| {
+                                    Button::new("rename-session")
+                                        .label("Rename")
+                                        .small()
+                                        .secondary()
+                                        .when_some(rename_listener, |this, listener| {
                                             this.on_click(move |event, window, cx| {
                                                 listener(event, window, cx)
                                             })
-                                        })
-                                        .child("Rename"),
+                                        }),
                                 )
                                 .child(
-                                    div()
-                                        .id("delete-session")
-                                        .px_2()
-                                        .py_1()
-                                        .rounded_md()
-                                        .text_color(color(theme::ERROR))
-                                        .text_xs()
-                                        .cursor_pointer()
-                                        .hover(|style| style.bg(color(theme::ERROR_BG)))
-                                        .when_some(self.on_delete.clone(), |this, listener| {
+                                    Button::new("delete-session")
+                                        .label("Delete")
+                                        .small()
+                                        .danger()
+                                        .outline()
+                                        .when_some(delete_listener, |this, listener| {
                                             this.on_click(move |event, window, cx| {
                                                 listener(event, window, cx)
                                             })
-                                        })
-                                        .child("Delete"),
+                                        }),
                                 ),
                         ),
                 )
@@ -450,25 +370,15 @@ impl RenderOnce for Sidebar {
                     .border_t_1()
                     .border_color(color(theme::BORDER))
                     .child(
-                        div()
-                            .id("open-config")
-                            .px_2()
-                            .py_2()
-                            .rounded_md()
-                            .border_1()
-                            .border_color(color(theme::BORDER))
-                            .text_xs()
-                            .text_color(color(if show_config {
-                                theme::ACCENT
-                            } else {
-                                theme::TEXT
-                            }))
-                            .cursor_pointer()
-                            .hover(|style| style.bg(color(theme::HOVER_BG)))
+                        Button::new("open-config")
+                            .label("⚙ Providers & models")
+                            .small()
+                            .outline()
+                            .selected(show_config)
+                            .w_full()
                             .when_some(self.on_toggle_config, |this, listener| {
                                 this.on_click(move |event, window, cx| listener(event, window, cx))
-                            })
-                            .child("⚙ Providers & models"),
+                            }),
                     )
                     .child(
                         div()

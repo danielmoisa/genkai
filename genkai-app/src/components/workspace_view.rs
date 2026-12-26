@@ -3,6 +3,10 @@ use std::rc::Rc;
 use gpui::{
     AnyElement, App, ClickEvent, IntoElement, RenderOnce, ScrollHandle, Window, div, prelude::*, px,
 };
+use gpui_kit::component::{
+    Sizable,
+    button::{Button, ButtonVariants},
+};
 
 use crate::theme::{self, color};
 
@@ -152,23 +156,15 @@ impl RenderOnce for WorkspaceView {
                                     ),
                                 )
                                 .child(
-                                    div()
-                                        .id("empty-new-session")
-                                        .px_3()
-                                        .py_2()
-                                        .rounded_md()
-                                        .bg(color(theme::ACCENT))
-                                        .text_color(color(theme::SIDEBAR_BG))
-                                        .text_xs()
-                                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                                        .cursor_pointer()
-                                        .hover(|style| style.bg(color(theme::ACCENT_HOVER)))
+                                    Button::new("empty-new-session")
+                                        .label("+ New agent")
+                                        .small()
+                                        .primary()
                                         .when_some(listener, |this, listener| {
                                             this.on_click(move |event, window, cx| {
                                                 listener(event, window, cx)
                                             })
-                                        })
-                                        .child("+ New agent"),
+                                        }),
                                 ),
                         )
                     })

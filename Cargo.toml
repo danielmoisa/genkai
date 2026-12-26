@@ -1,5 +1,5 @@
 [workspace]
-members = ["genkai", "memory", "cli", "ui"]
+members = ["genkai", "memory", "cli", "genkai-app"]
 resolver = "3"
 
 [workspace.package]

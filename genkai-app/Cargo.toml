@@ -1,17 +1,16 @@
 [package]
-name = "ui"
+name = "genkai-app"
 version.workspace = true
 edition.workspace = true
 
 [[bin]]
-name = "genkai-ui"
+name = "genkai-app"
 path = "src/main.rs"
 
 [dependencies]
 clap.workspace = true
 cli.workspace = true
-gpui = "0.3.0"
-gpui_platform = { version = "0.3.0", features = ["wayland", "x11"] }
+gpui-kit = "1.1.0"
 genkai.workspace = true
 memory.workspace = true
 serde_json.workspace = true

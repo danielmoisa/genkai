@@ -1,26 +1,5 @@
 use genkai::domain::config::ProviderConfig;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ConfigField {
-    ProviderId,
-    Name,
-    BaseUrl,
-    ApiKey,
-    Models,
-}
-
-impl ConfigField {
-    pub fn id(self) -> &'static str {
-        match self {
-            Self::ProviderId => "config-provider-id",
-            Self::Name => "config-name",
-            Self::BaseUrl => "config-base-url",
-            Self::ApiKey => "config-api-key",
-            Self::Models => "config-models",
-        }
-    }
-}
-
 #[derive(Debug, Clone, Default)]
 pub struct ProviderForm {
     pub provider_id: String,
@@ -53,16 +32,6 @@ impl ProviderForm {
             .filter(|model| !model.is_empty())
             .map(str::to_string)
             .collect();
-    }
-
-    pub fn field_mut(&mut self, field: ConfigField) -> &mut String {
-        match field {
-            ConfigField::ProviderId => &mut self.provider_id,
-            ConfigField::Name => &mut self.name,
-            ConfigField::BaseUrl => &mut self.base_url,
-            ConfigField::ApiKey => &mut self.api_key,
-            ConfigField::Models => &mut self.models,
-        }
     }
 }
 

@@ -5,13 +5,17 @@ use genkai::{
     domain::config::{Config, ProviderConfig},
 };
 use gpui::{
-    Context, CursorStyle, EventEmitter, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent,
-    Render, Task, Window, div, prelude::*, px, uniform_list,
+    App, Context, Entity, EventEmitter, Render, Subscription, Task, Window, div, prelude::*, px,
+    uniform_list,
+};
+use gpui_kit::component::{
+    Sizable,
+    button::{Button, ButtonVariants},
+    input::{Input, InputEvent, InputState},
 };
 
 use crate::{
-    input::{backspace, insert_char, is_paste_shortcut},
-    provider_config::{ConfigField, ProviderForm, non_empty},
+    provider_config::{ProviderForm, non_empty},
     theme::{self, color},
 };
 
@@ -34,19 +38,18 @@ pub struct ConfigPanel {
     config_path: PathBuf,
     selected_provider: Option<usize>,
     catalog_selection: Option<CatalogRow>,
-    provider_form: ProviderForm,
     config_error: Option<String>,
     config_status: Option<String>,
-    catalog_search: String,
-    catalog_search_focus: FocusHandle,
+    catalog_search: Entity<InputState>,
+    _catalog_search_subscription: Subscription,
     catalog: Option<Arc<ModelCatalog>>,
     catalog_rows: Vec<CatalogRow>,
     catalog_task: Option<Task<()>>,
-    config_provider_id_focus: FocusHandle,
-    config_name_focus: FocusHandle,
-    config_base_url_focus: FocusHandle,
-    config_api_key_focus: FocusHandle,
-    config_models_focus: FocusHandle,
+    provider_id: Entity<InputState>,
+    name: Entity<InputState>,
+    base_url: Entity<InputState>,
+    api_key: Entity<InputState>,
+    models: Entity<InputState>,
     model_count: usize,
 }
 
@@ -59,29 +62,53 @@ impl ConfigPanel {
         catalog_path: PathBuf,
         catalog: Option<Arc<ModelCatalog>>,
         model_count: usize,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let catalog_search =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search providers..."));
+        let catalog_search_subscription = cx.subscribe_in(
+            &catalog_search,
+            window,
+            |panel: &mut Self, _, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    panel.rebuild_catalog_rows(cx);
+                    cx.notify();
+                }
+            },
+        );
+        let provider_id = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("openrouter, ollama, or a custom id")
+        });
+        let name = cx.new(|cx| InputState::new(window, cx).placeholder("OpenRouter"));
+        let base_url = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("filled from models.dev catalog or provider default")
+        });
+        let api_key = cx.new(|cx| InputState::new(window, cx).placeholder("sk-..."));
+        let models = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("anthropic/claude-sonnet-4, openai/gpt-4.1")
+        });
         let mut panel = Self {
             config_draft: Config::default(),
             config_path,
             selected_provider: None,
             catalog_selection: None,
-            provider_form: ProviderForm::default(),
             config_error: None,
             config_status: None,
-            catalog_search: String::new(),
-            catalog_search_focus: cx.focus_handle(),
+            catalog_search,
+            _catalog_search_subscription: catalog_search_subscription,
             catalog,
             catalog_rows: Vec::new(),
             catalog_task: None,
-            config_provider_id_focus: cx.focus_handle(),
-            config_name_focus: cx.focus_handle(),
-            config_base_url_focus: cx.focus_handle(),
-            config_api_key_focus: cx.focus_handle(),
-            config_models_focus: cx.focus_handle(),
+            provider_id,
+            name,
+            base_url,
+            api_key,
+            models,
             model_count,
         };
-        panel.rebuild_catalog_rows();
+        panel.rebuild_catalog_rows(cx);
         let initial_config = config;
         panel.config_draft = initial_config;
         panel.catalog_task = Some(cx.spawn(async move |this, cx| {
@@ -99,7 +126,7 @@ impl ConfigPanel {
             if let Some(catalog) = loaded {
                 this.update(cx, |panel, cx| {
                     panel.catalog = Some(catalog.clone());
-                    panel.rebuild_catalog_rows();
+                    panel.rebuild_catalog_rows(cx);
                     cx.emit(ConfigPanelEvent::CatalogChanged(catalog));
                     cx.notify();
                 })
@@ -122,26 +149,18 @@ impl ConfigPanel {
         self.config_status = None;
         self.selected_provider = (!self.config_draft.providers.is_empty()).then_some(0);
         self.catalog_selection = None;
-        self.catalog_search.clear();
-        self.rebuild_catalog_rows();
-        self.load_provider_form();
-        let handle = self.provider_focus_ref(ConfigField::ProviderId).clone();
-        window.focus(&handle, cx);
+        self.catalog_search
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        self.rebuild_catalog_rows(cx);
+        self.load_provider_form(window, cx);
+        self.provider_id
+            .update(cx, |state, cx| state.focus(window, cx));
         cx.notify();
     }
 
-    fn provider_focus_ref(&self, field: ConfigField) -> &FocusHandle {
-        match field {
-            ConfigField::ProviderId => &self.config_provider_id_focus,
-            ConfigField::Name => &self.config_name_focus,
-            ConfigField::BaseUrl => &self.config_base_url_focus,
-            ConfigField::ApiKey => &self.config_api_key_focus,
-            ConfigField::Models => &self.config_models_focus,
-        }
-    }
-
-    fn rebuild_catalog_rows(&mut self) {
-        let search = self.catalog_search.trim().to_ascii_lowercase();
+    fn rebuild_catalog_rows(&mut self, cx: &App) {
+        let search = self.catalog_search.read(cx).value();
+        let search = search.trim().to_ascii_lowercase();
         let mut rows: Vec<CatalogRow> = self
             .catalog
             .as_ref()
@@ -171,83 +190,70 @@ impl ConfigPanel {
         self.catalog_rows = rows;
     }
 
-    fn load_provider_form(&mut self) {
+    fn read_provider_form(&self, cx: &App) -> ProviderForm {
+        ProviderForm {
+            provider_id: self.provider_id.read(cx).value().to_string(),
+            name: self.name.read(cx).value().to_string(),
+            base_url: self.base_url.read(cx).value().to_string(),
+            api_key: self.api_key.read(cx).value().to_string(),
+            models: self.models.read(cx).value().to_string(),
+        }
+    }
+
+    fn write_provider_form(
+        &self,
+        form: &ProviderForm,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.provider_id.update(cx, |state, cx| {
+            state.set_value(form.provider_id.clone(), window, cx)
+        });
+        self.name.update(cx, |state, cx| {
+            state.set_value(form.name.clone(), window, cx)
+        });
+        self.base_url.update(cx, |state, cx| {
+            state.set_value(form.base_url.clone(), window, cx)
+        });
+        self.api_key.update(cx, |state, cx| {
+            state.set_value(form.api_key.clone(), window, cx)
+        });
+        self.models.update(cx, |state, cx| {
+            state.set_value(form.models.clone(), window, cx)
+        });
+    }
+
+    fn load_provider_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let form = self
             .selected_provider
             .and_then(|ix| self.config_draft.providers.get(ix))
             .map(ProviderForm::from_provider)
             .unwrap_or_default();
-        self.provider_form = form;
+        self.write_provider_form(&form, window, cx);
     }
 
-    fn commit_provider_form(&mut self) {
+    fn commit_provider_form(&mut self, cx: &App) {
         let Some(ix) = self.selected_provider else {
             return;
         };
-        let form = self.provider_form.clone();
+        let form = self.read_provider_form(cx);
         if let Some(provider) = self.config_draft.providers.get_mut(ix) {
             form.apply_to(provider);
         }
     }
 
-    fn focus_config_field(
-        &mut self,
-        field: ConfigField,
-        _: &MouseDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let handle = self.provider_focus_ref(field).clone();
-        window.focus(&handle, cx);
-        cx.notify();
-    }
-
-    fn on_config_field_key(
-        &mut self,
-        field: ConfigField,
-        event: &KeyDownEvent,
-        cx: &mut Context<Self>,
-    ) {
-        let keystroke = &event.keystroke;
-        if is_paste_shortcut(
-            &keystroke.key,
-            keystroke.modifiers.control,
-            keystroke.modifiers.platform,
-        ) {
-            if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                self.provider_form
-                    .field_mut(field)
-                    .push_str(&text.replace(['\n', '\r'], " "));
-            }
-            cx.notify();
-            return;
-        }
-        if keystroke.key == "backspace" {
-            backspace(self.provider_form.field_mut(field));
-            cx.notify();
-            return;
-        }
-        if keystroke.modifiers.control || keystroke.modifiers.platform || keystroke.modifiers.alt {
-            return;
-        }
-        if let Some(text) = keystroke.key_char.as_deref() {
-            insert_char(self.provider_form.field_mut(field), text);
-            cx.notify();
-        }
-    }
-
     fn select_provider_editor(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.commit_provider_form();
+        self.commit_provider_form(cx);
         if ix >= self.config_draft.providers.len() {
             return;
         }
         self.selected_provider = Some(ix);
         self.catalog_selection = None;
-        self.load_provider_form();
+        self.load_provider_form(window, cx);
         self.config_error = None;
         self.config_status = None;
-        let handle = self.provider_focus_ref(ConfigField::ProviderId).clone();
-        window.focus(&handle, cx);
+        self.provider_id
+            .update(cx, |state, cx| state.focus(window, cx));
         cx.notify();
     }
 
@@ -257,7 +263,7 @@ impl ConfigPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.commit_provider_form();
+        self.commit_provider_form(cx);
         self.config_error = None;
         self.config_status = None;
         if let Some(ix) = self
@@ -268,24 +274,24 @@ impl ConfigPanel {
         {
             self.selected_provider = Some(ix);
             self.catalog_selection = None;
-            self.load_provider_form();
+            self.load_provider_form(window, cx);
         } else {
             self.selected_provider = None;
             self.catalog_selection = Some(row.clone());
-            self.provider_form = ProviderForm {
+            let form = ProviderForm {
                 provider_id: row.id,
                 name: row.name,
                 base_url: row.api.unwrap_or_default(),
                 api_key: String::new(),
                 models: String::new(),
             };
+            self.write_provider_form(&form, window, cx);
         }
-        let handle = self.provider_focus_ref(ConfigField::ApiKey).clone();
-        window.focus(&handle, cx);
+        self.api_key.update(cx, |state, cx| state.focus(window, cx));
         cx.notify();
     }
 
-    fn add_selected_catalog_provider(&mut self, cx: &mut Context<Self>) {
+    fn add_selected_catalog_provider(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(row) = self.catalog_selection.clone() else {
             return;
         };
@@ -306,12 +312,14 @@ impl ConfigPanel {
             base_url: row.api.and_then(|url| non_empty(&url)),
             models: Vec::new(),
         };
-        self.provider_form.apply_to(&mut provider);
+        let form = self.read_provider_form(cx);
+        form.apply_to(&mut provider);
         let ix = self.config_draft.providers.len();
         self.config_draft.providers.push(provider);
         self.selected_provider = Some(ix);
         self.catalog_selection = None;
-        self.load_provider_form();
+        self.load_provider_form(window, cx);
+        self.api_key.update(cx, |state, cx| state.focus(window, cx));
         self.config_error = None;
         self.config_status = Some(format!(
             "Added {}. Enter API key or use its env var, then Save.",
@@ -320,7 +328,7 @@ impl ConfigPanel {
         cx.notify();
     }
 
-    fn delete_provider(&mut self, cx: &mut Context<Self>) {
+    fn delete_provider(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ix) = self.selected_provider else {
             return;
         };
@@ -334,45 +342,16 @@ impl ConfigPanel {
             Some(ix.min(self.config_draft.providers.len() - 1))
         };
         self.catalog_selection = None;
-        self.load_provider_form();
+        self.load_provider_form(window, cx);
+        self.provider_id
+            .update(cx, |state, cx| state.focus(window, cx));
         self.config_error = None;
         self.config_status = None;
         cx.notify();
     }
 
-    fn on_catalog_search_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        let keystroke = &event.keystroke;
-        if is_paste_shortcut(
-            &keystroke.key,
-            keystroke.modifiers.control,
-            keystroke.modifiers.platform,
-        ) {
-            if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                self.catalog_search
-                    .push_str(&text.replace(['\n', '\r'], " "));
-                self.rebuild_catalog_rows();
-            }
-            cx.notify();
-            return;
-        }
-        if keystroke.key == "backspace" {
-            backspace(&mut self.catalog_search);
-            self.rebuild_catalog_rows();
-            cx.notify();
-            return;
-        }
-        if keystroke.modifiers.control || keystroke.modifiers.platform || keystroke.modifiers.alt {
-            return;
-        }
-        if let Some(text) = keystroke.key_char.as_deref() {
-            insert_char(&mut self.catalog_search, text);
-            self.rebuild_catalog_rows();
-            cx.notify();
-        }
-    }
-
     fn save_providers(&mut self, cx: &mut Context<Self>) {
-        self.commit_provider_form();
+        self.commit_provider_form(cx);
         if let Some(ix) = self
             .config_draft
             .providers
@@ -430,17 +409,7 @@ impl ConfigPanel {
         cx.notify();
     }
 
-    fn render_config_field(
-        &self,
-        label: &str,
-        hint: &str,
-        value: &str,
-        field: ConfigField,
-        focus: &FocusHandle,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
-        let focused = focus.is_focused(window);
+    fn render_config_field(&self, label: &str, input: &Entity<InputState>) -> gpui::AnyElement {
         div()
             .flex()
             .flex_col()
@@ -451,42 +420,7 @@ impl ConfigPanel {
                     .text_color(color(theme::MUTED))
                     .child(label.to_string()),
             )
-            .child(
-                div()
-                    .id(field.id())
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .bg(color(theme::INPUT_BG))
-                    .border_1()
-                    .border_color(color(if focused {
-                        theme::ACCENT
-                    } else {
-                        theme::BORDER
-                    }))
-                    .cursor(CursorStyle::IBeam)
-                    .track_focus(focus)
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, event, window, cx| {
-                            this.focus_config_field(field, event, window, cx)
-                        }),
-                    )
-                    .on_key_down(cx.listener(move |this, event, _, cx| {
-                        this.on_config_field_key(field, event, cx)
-                    }))
-                    .child(if value.is_empty() {
-                        div()
-                            .text_xs()
-                            .text_color(color(theme::MUTED))
-                            .child(hint.to_string())
-                    } else {
-                        div()
-                            .text_xs()
-                            .text_color(color(theme::TEXT))
-                            .child(format!("{}{}", value, if focused { "▌" } else { "" }))
-                    }),
-            )
+            .child(Input::new(input).small().w_full())
             .into_any_element()
     }
 
@@ -535,7 +469,7 @@ impl ConfigPanel {
 }
 
 impl Render for ConfigPanel {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let selected = self.selected_provider;
         let catalog_selection = self.catalog_selection.clone();
         let has_selection = selected.is_some() || catalog_selection.is_some();
@@ -543,8 +477,6 @@ impl Render for ConfigPanel {
         let status = self.config_status.clone();
         let config_path = self.config_path.display().to_string();
         let model_count = self.model_count;
-        let catalog_search = self.catalog_search.clone();
-        let catalog_focused = self.catalog_search_focus.is_focused(window);
         let has_catalog = self.catalog.is_some();
         let catalog_count = self.catalog_rows.len();
 
@@ -585,21 +517,13 @@ impl Render for ConfigPanel {
                             ),
                     )
                     .child(
-                        div()
-                            .id("close-config")
-                            .px_3()
-                            .py_1()
-                            .rounded_md()
-                            .bg(color(theme::SELECTED_BG))
-                            .text_xs()
-                            .text_color(color(theme::TEXT))
-                            .cursor_pointer()
-                            .hover(|style| style.bg(color(theme::HOVER_BG)))
-                            .on_click(cx.listener(|this, _, _, cx| {
+                        Button::new("close-config")
+                            .label("Done")
+                            .small()
+                            .secondary()
+                            .on_click(cx.listener(|_, _, _, cx| {
                                 cx.emit(ConfigPanelEvent::Closed);
-                                let _ = this;
-                            }))
-                            .child("Done"),
+                            })),
                     ),
             )
             .child(
@@ -713,45 +637,7 @@ impl Render for ConfigPanel {
                                     .text_color(color(theme::MUTED))
                                     .child("FROM MODELS.DEV"),
                             )
-                            .child(
-                                div()
-                                    .id("catalog-search")
-                                    .px_2()
-                                    .py_1()
-                                    .rounded_md()
-                                    .bg(color(theme::INPUT_BG))
-                                    .border_1()
-                                    .border_color(color(if catalog_focused {
-                                        theme::ACCENT
-                                    } else {
-                                        theme::BORDER
-                                    }))
-                                    .text_xs()
-                                    .cursor(CursorStyle::IBeam)
-                                    .track_focus(&self.catalog_search_focus)
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|this, _, window, cx| {
-                                            let handle = this.catalog_search_focus.clone();
-                                            window.focus(&handle, cx);
-                                            cx.notify();
-                                        }),
-                                    )
-                                    .on_key_down(cx.listener(|this, event, _, cx| {
-                                        this.on_catalog_search_key(event, cx);
-                                    }))
-                                    .child(if catalog_search.is_empty() {
-                                        div()
-                                            .text_color(color(theme::MUTED))
-                                            .child("Search providers...")
-                                    } else {
-                                        div().text_color(color(theme::TEXT)).child(format!(
-                                            "{}{}",
-                                            catalog_search,
-                                            if catalog_focused { "▌" } else { "" }
-                                        ))
-                                    }),
-                            )
+                            .child(Input::new(&self.catalog_search).small().w_full())
                             .child(if !has_catalog {
                                 div()
                                     .flex_1()
@@ -838,50 +724,22 @@ impl Render for ConfigPanel {
                                 )
                             })
                             .when(has_selection, |this| {
-                                this.child(self.render_config_field(
-                                    "Provider ID",
-                                    "openrouter, ollama, or a custom id",
-                                    &self.provider_form.provider_id,
-                                    ConfigField::ProviderId,
-                                    &self.config_provider_id_focus,
-                                    window,
-                                    cx,
-                                ))
-                                .child(self.render_config_field(
-                                    "Display name (optional)",
-                                    "OpenRouter",
-                                    &self.provider_form.name,
-                                    ConfigField::Name,
-                                    &self.config_name_focus,
-                                    window,
-                                    cx,
-                                ))
-                                .child(self.render_config_field(
-                                    "Base URL (optional)",
-                                    "filled from models.dev catalog or provider default",
-                                    &self.provider_form.base_url,
-                                    ConfigField::BaseUrl,
-                                    &self.config_base_url_focus,
-                                    window,
-                                    cx,
-                                ))
+                                this.child(
+                                    self.render_config_field("Provider ID", &self.provider_id),
+                                )
+                                .child(
+                                    self.render_config_field("Display name (optional)", &self.name),
+                                )
+                                .child(
+                                    self.render_config_field("Base URL (optional)", &self.base_url),
+                                )
                                 .child(self.render_config_field(
                                     "API key (optional if env var is set)",
-                                    "sk-...",
-                                    &self.provider_form.api_key,
-                                    ConfigField::ApiKey,
-                                    &self.config_api_key_focus,
-                                    window,
-                                    cx,
+                                    &self.api_key,
                                 ))
                                 .child(self.render_config_field(
                                     "Models (comma separated, empty uses catalog)",
-                                    "anthropic/claude-sonnet-4, openai/gpt-4.1",
-                                    &self.provider_form.models,
-                                    ConfigField::Models,
-                                    &self.config_models_focus,
-                                    window,
-                                    cx,
+                                    &self.models,
                                 ))
                                 .child(
                                     div()
@@ -890,58 +748,41 @@ impl Render for ConfigPanel {
                                         .gap_2()
                                         .pt_2()
                                         .child(
-                                            div()
-                                                .id("save-providers")
-                                                .px_3()
-                                                .py_2()
-                                                .rounded_md()
-                                                .bg(color(theme::ACCENT))
-                                                .text_color(color(theme::SIDEBAR_BG))
-                                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                                .text_xs()
-                                                .cursor_pointer()
-                                                .hover(|style| style.bg(color(theme::ACCENT_HOVER)))
+                                            Button::new("save-providers")
+                                                .label("Save")
+                                                .small()
+                                                .primary()
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.save_providers(cx);
-                                                }))
-                                                .child("Save"),
+                                                })),
                                         )
                                         .when(catalog_selection.is_some(), |this| {
                                             this.child(
-                                                div()
-                                                    .id("add-provider")
-                                                    .px_3()
-                                                    .py_2()
-                                                    .rounded_md()
-                                                    .border_1()
-                                                    .border_color(color(theme::BORDER))
-                                                    .text_xs()
-                                                    .text_color(color(theme::ACCENT))
-                                                    .cursor_pointer()
-                                                    .hover(|style| style.bg(color(theme::HOVER_BG)))
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.add_selected_catalog_provider(cx);
-                                                    }))
-                                                    .child("Add provider"),
+                                                Button::new("add-provider")
+                                                    .label("Add provider")
+                                                    .small()
+                                                    .outline()
+                                                    .on_click(cx.listener(
+                                                        |this, _, window, cx| {
+                                                            this.add_selected_catalog_provider(
+                                                                window, cx,
+                                                            );
+                                                        },
+                                                    )),
                                             )
                                         })
                                         .when(selected.is_some(), |this| {
                                             this.child(
-                                                div()
-                                                    .id("delete-provider")
-                                                    .px_3()
-                                                    .py_2()
-                                                    .rounded_md()
-                                                    .border_1()
-                                                    .border_color(color(theme::BORDER))
-                                                    .text_xs()
-                                                    .text_color(color(theme::ERROR))
-                                                    .cursor_pointer()
-                                                    .hover(|style| style.bg(color(theme::ERROR_BG)))
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.delete_provider(cx);
-                                                    }))
-                                                    .child("Delete provider"),
+                                                Button::new("delete-provider")
+                                                    .label("Delete provider")
+                                                    .small()
+                                                    .danger()
+                                                    .outline()
+                                                    .on_click(cx.listener(
+                                                        |this, _, window, cx| {
+                                                            this.delete_provider(window, cx);
+                                                        },
+                                                    )),
                                             )
                                         }),
                                 )
