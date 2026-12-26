@@ -371,7 +371,7 @@ impl RenderOnce for Sidebar {
                     .border_color(color(theme::BORDER))
                     .child(
                         Button::new("open-config")
-                            .label("⚙ Providers & models")
+                            .label("⚙ Configure")
                             .small()
                             .outline()
                             .selected(show_config)

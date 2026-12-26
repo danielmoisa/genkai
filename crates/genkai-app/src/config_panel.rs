@@ -507,7 +507,7 @@ impl Render for ConfigPanel {
                                     .text_sm()
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(color(theme::TEXT))
-                                    .child("Providers & models"),
+                                    .child("Providers"),
                             )
                             .child(
                                 div()

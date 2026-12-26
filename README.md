@@ -47,8 +47,6 @@ Configure one or more OpenAI-compatible providers under `providers`:
 }
 ```
 
-Use the **⚙ Providers & models** button at the bottom of the desktop sidebar to add, edit, delete, and save providers directly from the UI. Changes are written to the active config file (`genkai.json` by default).
-
 Each agent column in the desktop UI has a model selector. The selected model is stored on the session and used for that agent's turns; other agents can run different models concurrently.
 
 A project selects the working folder and adds folder context to the system prompt:
