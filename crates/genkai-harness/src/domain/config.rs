@@ -5,7 +5,6 @@ use serde::{Deserialize, Serialize};
 pub struct Config {
     #[serde(default)]
     pub llm_provider: Vec<LlmProviderConfig>,
-    /// Model providers keyed by their models.dev id (or a custom id).
     #[serde(default)]
     pub providers: Vec<ProviderConfig>,
     #[serde(default)]
@@ -22,9 +21,6 @@ pub struct LlmProviderConfig {
 }
 
 /// A provider entry that can point at any OpenAI-compatible endpoint.
-///
-/// `id` matches a models.dev provider key when available, so the catalog can
-/// fill in the display name, base URL, env key name, and model metadata.
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, PartialOrd)]
 pub struct ProviderConfig {
     pub id: String,

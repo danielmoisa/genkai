@@ -7,6 +7,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+/// TODO: Replace with offline version
 pub const MODELS_DEV_URL: &str = "https://models.dev/api.json";
 
 /// Provider and model metadata from models.dev.

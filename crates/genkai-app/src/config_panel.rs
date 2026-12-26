@@ -83,7 +83,7 @@ impl ConfigPanel {
         let name = cx.new(|cx| InputState::new(window, cx).placeholder("OpenRouter"));
         let base_url = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("filled from models.dev catalog or provider default")
+                .placeholder("filled from models catalog or provider default")
         });
         let api_key = cx.new(|cx| InputState::new(window, cx).placeholder("sk-..."));
         let models = cx.new(|cx| {
@@ -634,8 +634,7 @@ impl Render for ConfigPanel {
                                     .border_t_1()
                                     .border_color(color(theme::BORDER))
                                     .text_xs()
-                                    .text_color(color(theme::MUTED))
-                                    .child("FROM MODELS.DEV"),
+                                    .text_color(color(theme::MUTED)),
                             )
                             .child(Input::new(&self.catalog_search).small().w_full())
                             .child(if !has_catalog {
