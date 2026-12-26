@@ -1137,7 +1137,8 @@ impl AppView {
             })
             .collect();
         let weak = cx.weak_entity();
-        WorkspaceView::new(workspaces, columns, self.columns_scroll.clone())
+        let view_id = cx.entity_id();
+        WorkspaceView::new(workspaces, columns, self.columns_scroll.clone(), view_id)
             .on_switch_workspace({
                 let weak = weak.clone();
                 move |ix, window, cx| {

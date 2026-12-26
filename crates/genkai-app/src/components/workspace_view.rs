@@ -1,7 +1,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, IntoElement, RenderOnce, Window, div, point, prelude::*, px,
+    AnyElement, App, ClickEvent, EntityId, IntoElement, RenderOnce, Window, div, point, prelude::*,
+    px,
 };
 use gpui_kit::component::{
     Sizable, VirtualListScrollHandle,
@@ -26,6 +27,7 @@ pub struct WorkspaceView {
     workspaces: Vec<WorkspaceTab>,
     columns: Option<AnyElement>,
     scroll: VirtualListScrollHandle,
+    view_id: EntityId,
     on_switch_workspace: Option<SwitchListener>,
     on_new_session: Option<ClickListener>,
 }
@@ -35,11 +37,13 @@ impl WorkspaceView {
         workspaces: Vec<WorkspaceTab>,
         columns: Option<AnyElement>,
         scroll: VirtualListScrollHandle,
+        view_id: EntityId,
     ) -> Self {
         Self {
             workspaces,
             columns,
             scroll,
+            view_id,
             on_switch_workspace: None,
             on_new_session: None,
         }
@@ -68,6 +72,7 @@ impl RenderOnce for WorkspaceView {
         let empty = self.columns.is_none();
         let scroll = self.scroll.clone();
         let on_scroll = self.scroll.clone();
+        let view_id = self.view_id;
         div()
             .flex_1()
             .min_w(px(0.))
@@ -135,19 +140,18 @@ impl RenderOnce for WorkspaceView {
                     .relative()
                     .flex()
                     .flex_row()
-                    .on_scroll(move |event, window, cx| {
+                    .on_scroll(move |event, _window, cx| {
                         if !event.modifiers.control {
                             return;
                         }
-                        let delta = event.delta.pixel_delta(window.line_height());
+                        let delta = event.delta.pixel_delta(px(20.));
                         let delta = if delta.x != px(0.) { delta.x } else { delta.y };
                         let current = on_scroll.offset();
                         let max = on_scroll.max_offset();
                         let next_x = (current.x + delta).clamp(-max.x, px(0.));
                         if next_x != current.x {
                             on_scroll.set_offset(point(next_x, current.y));
-                            let view = window.current_view();
-                            cx.notify(view);
+                            cx.notify(view_id);
                         }
                         cx.stop_propagation();
                     })
