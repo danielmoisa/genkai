@@ -137,7 +137,6 @@ impl RenderOnce for WorkspaceView {
                     .flex_1()
                     .min_h(px(0.))
                     .min_w(px(0.))
-                    .relative()
                     .flex()
                     .flex_row()
                     .on_scroll(move |event, _window, cx| {
@@ -190,15 +189,25 @@ impl RenderOnce for WorkspaceView {
                                 ),
                         )
                     })
-                    .when_some(self.columns, |this, columns| this.child(columns))
-                    .when(!empty, |this| {
-                        this.child(
+                    .when_some(self.columns, |this, columns| this.child(columns)),
+            )
+            .when(!empty, |this| {
+                this.child(
+                    div()
+                        .id("workspace-scrollbar")
+                        .relative()
+                        .flex_none()
+                        .w_full()
+                        .h(Scrollbar::width())
+                        .bg(color(theme::SIDEBAR_BG))
+                        .child(
                             Scrollbar::horizontal(&scroll)
                                 .id("workspace-horizontal-scrollbar")
+                                .viewport_from_layout()
                                 .mode(ScrollbarMode::Always)
                                 .max_fps(60),
-                        )
-                    }),
-            )
+                        ),
+                )
+            })
     }
 }
