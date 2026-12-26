@@ -1031,8 +1031,8 @@ name = "cli"
 version = "0.1.0"
 dependencies = [
  "clap",
- "genkai",
- "memory",
+ "genkai-harness",
+ "genkai-memory",
  "serde_json",
  "tokio",
  "uuid",
@@ -1986,11 +1986,25 @@ dependencies = [
 ]
 
 [[package]]
-name = "genkai"
+name = "genkai-app"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "cli",
+ "genkai-harness",
+ "genkai-memory",
+ "gpui-kit",
+ "serde_json",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "genkai-harness"
 version = "0.1.0"
 dependencies = [
  "dotenvy",
- "memory",
+ "genkai-memory",
  "reqwest 0.13.5",
  "serde",
  "serde_json",
@@ -2000,16 +2014,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "genkai-app"
+name = "genkai-memory"
 version = "0.1.0"
 dependencies = [
- "clap",
- "cli",
- "genkai",
- "gpui-kit",
- "memory",
+ "rusqlite",
+ "serde",
  "serde_json",
- "tokio",
  "uuid",
 ]
 
@@ -4242,16 +4252,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "488016bfae457b036d996092f6cb448677611ce4449e970ceaf42695203f218a"
 dependencies = [
  "autocfg",
-]
-
-[[package]]
-name = "memory"
-version = "0.1.0"
-dependencies = [
- "rusqlite",
- "serde",
- "serde_json",
- "uuid",
 ]
 
 [[package]]

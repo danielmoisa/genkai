@@ -1,6 +1,13 @@
 [workspace]
-members = ["genkai-harness", "genkai-memory", "genkai-cli", "genkai-app"]
+members = ["crates/*"]
+default-members = [
+    "crates/genkai-harness",
+    "crates/genkai-memory",
+    "crates/genkai-cli",
+    "crates/genkai-app",
+]
 resolver = "3"
+
 
 [workspace.package]
 version = "0.1.0"
@@ -9,9 +16,9 @@ edition = "2024"
 
 [workspace.dependencies]
 clap = { version = "4.6.10", features = ["derive"] }
-genkai-cli = { path = "crates/genkai-cli" }
-genkai-harness = { path = "crates/genkai-harness" }
-genkai-memory = { path = "crates/genkai-memory" }
+cli = { path = "crates/genkai-cli" }
+genkai = { package = "genkai-harness", path = "crates/genkai-harness" }
+memory = { package = "genkai-memory", path = "crates/genkai-memory" }
 reqwest = { version = "0.13.5", features = ["json"] }
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 serde = { version = "1.0.230", features = ["derive"] }

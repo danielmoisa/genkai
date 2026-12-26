@@ -100,7 +100,7 @@ Run the headless many-agent load test with a local mock provider:
 
 ```bash
 # Built-in test (64 concurrent agents)
-cargo test -p genkai-app --bin genkai-ui perf::tests::many_running_agents_performance -- --nocapture
+cargo test -p genkai-app --bin genkai-app perf::tests::many_running_agents_performance -- --nocapture
 
 # CLI mode (default 128 concurrent agents)
 cargo run -p genkai-app -- --perf-test
@@ -113,8 +113,8 @@ The test reports agent latency p50/p95/max and UI refresh cost, then fails if ag
 
 ### Crates
 
-- `genkai`: agent loop, provider config, project/folder context, tool execution.
-- `memory`: SQLite `SessionStore` for sessions and ordered chat messages.
+- `genkai-harness`: agent loop, provider config, project/folder context, tool execution (imported as `genkai`).
+- `genkai-memory`: SQLite `SessionStore` for sessions and ordered chat messages (imported as `memory`).
 - `cli`: argument parsing, config resolution, interactive and one-shot chat, session management.
 - `genkai-app`: GPUI desktop client for chatting and managing persisted sessions across workspaces.
 
