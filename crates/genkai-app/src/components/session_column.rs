@@ -175,7 +175,7 @@ impl SessionColumn {
             .gap_2()
             .px_3()
             .pt_3()
-            .pb_2()
+            .pb_3()
             .border_t_1()
             .border_color(color(theme::BORDER))
             .bg(color(theme::PANEL_BG))
@@ -317,17 +317,27 @@ impl SessionColumn {
                 )
             })
             .child(
+                div().flex().items_end().gap_2().child(
+                    Textarea::new(&self.prompt)
+                        .flex_1()
+                        .min_w(px(0.))
+                        .min_h(px(50.))
+                        .px_2()
+                        .py_1(),
+                ),
+            )
+            .child(
                 div()
+                    .w_full()
                     .flex()
-                    .items_end()
-                    .gap_2()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
                     .child(
-                        Textarea::new(&self.prompt)
-                            .small()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .px_2()
-                            .py_1(),
+                        div()
+                            .text_xs()
+                            .text_color(color(theme::MUTED))
+                            .child("Enter to send · Shift+Enter newline"),
                     )
                     .child(
                         Button::new(("send-prompt", ix))
@@ -339,16 +349,6 @@ impl SessionColumn {
                                 this.on_click(move |event, window, cx| listener(event, window, cx))
                             }),
                     ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .text_xs()
-                    .text_color(color(theme::MUTED))
-                    .child("Enter to send · Shift+Enter newline"),
             )
     }
 }
