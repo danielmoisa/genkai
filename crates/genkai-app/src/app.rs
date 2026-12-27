@@ -7,13 +7,14 @@ use std::{
 
 use cli::{
     config::{
-        ModelChoice, config_write_path, open_store, resolve_db_path, resolve_model_choices,
+        ModelChoice, config_write_path, load_dotenv, open_store, provider_api_key,
+        resolve_db_path, resolve_model_choices, resolve_model_choices_with,
     },
     messages::title_from_prompt,
 };
 use genkai::{
-    Agent,
-    domain::{config::Config, project::ProjectConfig},
+    Agent, ChatClient,
+    domain::{config::Config, project::ProjectConfig, provider::provider_base_url},
 };
 use gpui::{
     Context, Entity, Render, ScrollHandle, ScrollStrategy, Subscription, Task, Window, div,
@@ -65,6 +66,8 @@ pub struct AppView {
     status: Option<String>,
     columns_scroll: VirtualListScrollHandle,
     refresh_task: Option<Task<()>>,
+    models_request_id: u64,
+    models_task: Option<Task<()>>,
 }
 
 impl AppView {
@@ -144,8 +147,11 @@ impl AppView {
             status: None,
             columns_scroll: VirtualListScrollHandle::new(),
             refresh_task: None,
+            models_request_id: 0,
+            models_task: None,
         };
         app.refresh_sessions(window, cx);
+        app.refresh_model_choices(cx);
         let selected = app
             .workspaces
             .get(app.active_workspace)
@@ -423,6 +429,9 @@ impl AppView {
     }
 
     fn refresh_model_choices(&mut self, cx: &mut Context<Self>) {
+        self.models_request_id += 1;
+        let request_id = self.models_request_id;
+        load_dotenv();
         match resolve_model_choices(&self.config, &self.global_args) {
             Ok(choices) => {
                 self.model_choices = Rc::new(choices);
@@ -432,6 +441,76 @@ impl AppView {
             }
             Err(err) => self.set_status(format!("failed to resolve models: {err}")),
         }
+
+        let targets: Vec<(String, String, String)> = self
+            .config
+            .providers
+            .iter()
+            .filter_map(|provider| {
+                let id = provider.id.trim().to_string();
+                if id.is_empty() {
+                    return None;
+                }
+                let base_url = provider_base_url(&id, provider.base_url.as_deref())?;
+                let mut api_key =
+                    provider_api_key(&id, provider.api_key_env.as_deref(), &base_url);
+                if api_key.trim().is_empty() {
+                    api_key = self.global_args.api_key.clone().unwrap_or_default();
+                }
+                if api_key.trim().is_empty() {
+                    return None;
+                }
+                Some((id, base_url, api_key))
+            })
+            .collect();
+
+        if targets.is_empty() {
+            self.models_task = None;
+            cx.notify();
+            return;
+        }
+
+        self.models_task = Some(cx.spawn(async move |this, cx| {
+            let fetched = cx
+                .background_spawn(async move {
+                    let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                    else {
+                        return HashMap::new();
+                    };
+                    runtime.block_on(async move {
+                        let mut fetched: HashMap<String, Vec<String>> = HashMap::new();
+                        for (id, base_url, api_key) in targets {
+                            if let Ok(models) =
+                                ChatClient::new(api_key, base_url).list_models().await
+                            {
+                                fetched.insert(id, models);
+                            }
+                        }
+                        fetched
+                    })
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if app.models_request_id != request_id {
+                    return;
+                }
+                match resolve_model_choices_with(&app.config, &app.global_args, &fetched) {
+                    Ok(choices) => {
+                        app.model_choices = Rc::new(choices);
+                        let count = app.model_choices.len();
+                        app.config_panel
+                            .update(cx, |panel, cx| panel.set_model_count(count, cx));
+                        cx.notify();
+                    }
+                    Err(err) => {
+                        app.set_status(format!("failed to resolve models: {err}"))
+                    }
+                }
+            });
+        }));
+        cx.notify();
     }
 
     fn selected_model(&self, id: Uuid) -> Option<&ModelChoice> {
@@ -723,7 +802,8 @@ impl AppView {
         let Some(choice) = self.selected_model(session_id).cloned() else {
             self.errors.insert(
                 session_id,
-                "no model configured; add providers and models to genkai.json".to_string(),
+                "no model available; pick a model in this session or check provider settings"
+                    .to_string(),
             );
             cx.notify();
             return;

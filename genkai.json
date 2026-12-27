@@ -1,7 +1,11 @@
 {
+  "llm_provider": [],
   "providers": [
     {
       "id": "openrouter",
+      "name": null,
+      "api_key_env": null,
+      "base_url": null,
       "models": [
         "anthropic/claude-sonnet-4",
         "openai/gpt-4.1"
@@ -10,6 +14,7 @@
     {
       "id": "ollama",
       "name": "Ollama",
+      "api_key_env": null,
       "base_url": "http://localhost:11434/v1",
       "models": [
         "qwen2.5-coder:7b"

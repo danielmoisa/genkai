@@ -1,4 +1,4 @@
-use std::{env, fs, path::{Path, PathBuf}};
+use std::{collections::HashMap, env, fs, path::{Path, PathBuf}};
 
 use genkai::domain::{
     config::Config,
@@ -212,6 +212,16 @@ pub fn resolve_model_choices(
     config: &Config,
     global: &GlobalArgs,
 ) -> CliResult<Vec<ModelChoice>> {
+    resolve_model_choices_with(config, global, &HashMap::new())
+}
+
+/// Like `resolve_model_choices`, but adds model ids fetched from each
+/// provider's `/models` endpoint, keyed by provider id.
+pub fn resolve_model_choices_with(
+    config: &Config,
+    global: &GlobalArgs,
+    fetched: &HashMap<String, Vec<String>>,
+) -> CliResult<Vec<ModelChoice>> {
     if config.providers.is_empty() {
         let resolved = resolve_config(config, global)?;
         return Ok(vec![ModelChoice {
@@ -254,6 +264,14 @@ pub fn resolve_model_choices(
             .map(|model| model.trim().to_string())
             .filter(|model| !model.is_empty())
             .collect();
+        if let Some(list) = fetched.get(provider.id.trim()) {
+            for model in list {
+                let model = model.trim();
+                if !model.is_empty() && !models.iter().any(|known| known == model) {
+                    models.push(model.to_string());
+                }
+            }
+        }
         if models.is_empty() {
             if let Some(model) = provider_default_model(&provider.id) {
                 models.push(model);

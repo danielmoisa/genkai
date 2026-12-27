@@ -5,7 +5,7 @@ pub struct ProviderForm {
     pub provider_id: String,
     pub name: String,
     pub base_url: String,
-    pub models: String,
+    pub api_key_env: String,
 }
 
 impl ProviderForm {
@@ -14,7 +14,7 @@ impl ProviderForm {
             provider_id: provider.id.clone(),
             name: provider.name.clone().unwrap_or_default(),
             base_url: provider.base_url.clone().unwrap_or_default(),
-            models: provider.models.join(", "),
+            api_key_env: provider.api_key_env.clone().unwrap_or_default(),
         }
     }
 
@@ -22,17 +22,8 @@ impl ProviderForm {
         provider.id = self.provider_id.trim().to_string();
         provider.name = non_empty(&self.name);
         provider.base_url = non_empty(&self.base_url);
-        provider.models = parse_models(&self.models);
+        provider.api_key_env = non_empty(&self.api_key_env);
     }
-}
-
-pub fn parse_models(value: &str) -> Vec<String> {
-    value
-        .split(',')
-        .map(str::trim)
-        .filter(|model| !model.is_empty())
-        .map(str::to_string)
-        .collect()
 }
 
 pub fn non_empty(value: &str) -> Option<String> {
@@ -49,7 +40,7 @@ mod tests {
         let provider = ProviderConfig {
             id: "openrouter".to_string(),
             name: Some("OpenRouter".to_string()),
-            api_key_env: None,
+            api_key_env: Some("OPENROUTER_API_KEY".to_string()),
             base_url: Some("https://example.test/v1".to_string()),
             models: vec!["model-a".to_string(), "model-b".to_string()],
         };
@@ -60,19 +51,19 @@ mod tests {
     }
 
     #[test]
-    fn provider_form_trims_and_splits_models() {
+    fn provider_form_trims_fields_and_keeps_models() {
         let form = ProviderForm {
             provider_id: "  ollama  ".to_string(),
             name: "  ".to_string(),
             base_url: " http://localhost:11434/v1 ".to_string(),
-            models: " qwen2.5-coder:7b, , llama3 ".to_string(),
+            api_key_env: " OLLAMA_KEY ".to_string(),
         };
         let mut provider = ProviderConfig {
             id: String::new(),
             name: None,
             api_key_env: None,
             base_url: None,
-            models: Vec::new(),
+            models: vec!["keep".to_string()],
         };
         form.apply_to(&mut provider);
         assert_eq!(provider.id, "ollama");
@@ -81,6 +72,7 @@ mod tests {
             provider.base_url.as_deref(),
             Some("http://localhost:11434/v1")
         );
-        assert_eq!(provider.models, vec!["qwen2.5-coder:7b", "llama3"]);
+        assert_eq!(provider.api_key_env.as_deref(), Some("OLLAMA_KEY"));
+        assert_eq!(provider.models, vec!["keep"]);
     }
 }
